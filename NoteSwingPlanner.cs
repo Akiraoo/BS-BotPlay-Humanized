@@ -104,30 +104,24 @@ namespace BotPlay
             return res;
         }
 
-        // 第一刀從上往下, 之後上下交替; 能一刀砍的(按普通模式的 ForceChainGap/DotChainGap/ChainGap/ChainAlign 判定)合成一刀
-        public static List<NoteSwingData> PlanSwings(List<NoteData> notes, List<NoteData> bombs, Vector3 wristPos, bool isLeft, bool noArrows = false)
+        /// <summary>
+        /// 揮刀規劃的第一步: 每個方塊的切割方向 (點塊由全域性規劃決定) 和是否和上一塊併成同一刀.
+        /// 回傳排序後的方塊; dir / chained 和它一一對應. 譜面檢查工具 (BS-HumanizedMapFix) 也用這個判斷復位
+        /// </summary>
+        public static List<NoteData> PlanDirections(List<NoteData> notes, List<NoteData> bombs, Vector3 wristPos, bool isLeft, bool noArrows,
+                                                    out Vector3[] dir, out bool[] chained)
         {
             notes = SortStacks(notes);
             int n = notes.Count;
-            var result = new List<NoteSwingData>(n);
-            if (n == 0) return result;
+            dir = new Vector3[n];        // 每一刀的切割方向(2D)
+            chained = new bool[n];
+            if (n == 0) return notes;
 
-            var v = new Vector3[n];          // 手腕 -> 方塊 的視線方向 (手腕位置不變)
-            var dir = new Vector3[n];        // 每一刀的切割方向(2D)
-            var axis = new Vector3[n];       // 揮動平面法線
-            var hitQ = new Quaternion[n];
-            var chained = new bool[n];
-
-            // ---------- 1. 決定每一刀的方向, 以及是否和上一刀合併成一刀 ----------
             // 點塊(無箭頭)的方向不再只看上一刀, 而是對整串音符做全域性規劃 (見 PlanDotDirections)
             Vector3[] dotDir = noArrows ? null : PlanDotDirections(notes, isLeft, bombs, wristPos);
             for (int i = 0; i < n; i++)
             {
                 var note = notes[i];
-                // 手腕會跟著劍的指向移動, 所以命中姿態要用不動點求解, 保證劍尖仍然正好穿過方塊中心
-                hitQ[i] = HumanModel.AimAt(isLeft, BotPlayMath.GetNotePos(note));
-                v[i] = hitQ[i] * Vector3.forward;
-
                 float gap = (i > 0) ? note.time - notes[i - 1].time : float.MaxValue;
 
                 if (noArrows) continue; // NA 模式在迴圈結束後統一規劃方向
@@ -156,6 +150,27 @@ namespace BotPlay
             }
 
             if (noArrows) PlanNoArrowStrokes(notes, dir, chained);
+            return notes;
+        }
+
+        // 第一刀從上往下, 之後上下交替; 能一刀砍的(按普通模式的 ForceChainGap/DotChainGap/ChainGap/ChainAlign 判定)合成一刀
+        public static List<NoteSwingData> PlanSwings(List<NoteData> notes, List<NoteData> bombs, Vector3 wristPos, bool isLeft, bool noArrows = false)
+        {
+            // ---------- 1. 決定每一刀的方向, 以及是否和上一刀合併成一刀 ----------
+            notes = PlanDirections(notes, bombs, wristPos, isLeft, noArrows, out var dir, out var chained);
+            int n = notes.Count;
+            var result = new List<NoteSwingData>(n);
+            if (n == 0) return result;
+
+            var v = new Vector3[n];          // 手腕 -> 方塊 的視線方向 (手腕位置不變)
+            var axis = new Vector3[n];       // 揮動平面法線
+            var hitQ = new Quaternion[n];
+            for (int i = 0; i < n; i++)
+            {
+                // 手腕會跟著劍的指向移動, 所以命中姿態要用不動點求解, 保證劍尖仍然正好穿過方塊中心
+                hitQ[i] = HumanModel.AimAt(isLeft, BotPlayMath.GetNotePos(notes[i]));
+                v[i] = hitQ[i] * Vector3.forward;
+            }
 
             for (int i = 0; i < n; i++)
             {
@@ -854,7 +869,7 @@ namespace BotPlay
             return res;
         }
 
-        static float TransitionCost(NoteData prev, NoteData note, Vector3 a, Vector3 b, float g)
+        public static float TransitionCost(NoteData prev, NoteData note, Vector3 a, Vector3 b, float g)
         {
             float dt = Vector3.Dot(a, b);
             if (g <= StackGap) return dt >= ChainAlign ? 0f : (g <= ForceChainGap ? 6f : 3f);   // 疊塊/幾乎同時: 當成同一刀
