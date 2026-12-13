@@ -30,6 +30,7 @@ namespace BotPlay.Tools
             string hpb = opt(a, "--head-bias", null); if (hpb != null) MotionGenerator.HeadPushBias = float.Parse(hpb, System.Globalization.CultureInfo.InvariantCulture);   // debug: 躲頭推開方向的偏好 (0 = 舊版)
             if (Array.IndexOf(a, "--no-head-tilt") >= 0) NoteSwingPlanner.HeadTilt = false;   // debug: 預揮穿頭時不歪揮動方向 (舊版)
             string cos = opt(a, "--cut-offset", null); if (cos != null) NoteSwingPlanner.CutOffsetScale = float.Parse(cos, System.Globalization.CultureInfo.InvariantCulture);   // 切點偏離中心的習慣保留比例 (0 = 正中心)
+            if (Array.IndexOf(a, "--no-deflect") >= 0) BombAvoider.Deflect = false;   // debug: 炸彈一律用躲避姿勢 (舊版)
             string hcs = opt(a, "--head-soft", null); if (hcs != null) MotionGenerator.HeadClearSoft = float.Parse(hcs, System.Globalization.CultureInfo.InvariantCulture);   // debug
             string ec = opt(a, "--eye-clear", null); if (ec != null) MotionGenerator.EyeClear = float.Parse(ec, System.Globalization.CultureInfo.InvariantCulture);   // debug
             string bsw = opt(a, "--bomb-sway", null); if (bsw != null) PoseCalculator.BombSway = float.Parse(bsw, System.Globalization.CultureInfo.InvariantCulture);   // debug

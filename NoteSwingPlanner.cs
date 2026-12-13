@@ -1095,6 +1095,15 @@ namespace BotPlay
                 }
                 collisions++;
 
+                // 0.5) 先試最小偏移: 原本的揮刀軌跡照走, 只把會碰到炸彈的那幾幀往遠離炸彈的方向轉剛好夠的角度.
+                //      躲得開就用這個; 不然才換成整串期間停在躲避姿勢 (會一直停到下一刀前, 命中幀變成瞬間甩過去, 節奏全亂: Armageddon E+ 0:07)
+                if (Deflect && TryDeflect(track, B, wrist, tF, tL, out var dSeg, out int dI0, out int dI1))
+                {
+                    track.RemoveRange(dI0, dI1 - dI0 + 1);
+                    track.InsertRange(dI0, dSeg);
+                    bi = next; continue;
+                }
+
                 // 1) 目標點: 整串炸彈的"斜對角點"平均; 再挑一個真正躲得開、離目標最近的點
                 Vector3 aim = B[bi].p;
                 Vector3 f = Sample(track, tb) * Vector3.forward;
@@ -1158,6 +1167,101 @@ namespace BotPlay
                 bi = next;
             }
             return collisions;
+        }
+
+        public static bool Deflect = true;          // debug: false = 一律用躲避姿勢 (舊版)
+        public static float MaxDeflect = 70f;       // 最小偏移最多轉幾度, 再多就改用躲避姿勢
+        public static float DeflectSmooth = 0.04f;  // 偏移量的時間平滑 (秒)
+        const float DeflectStep = 3f;
+
+        /// <summary>
+        /// 最小偏移: 視窗內每一幀 (命中幀除外) 找出需要轉多少才離炸彈夠遠, 轉軸 = 讓劍身最近點遠離炸彈的方向.
+        /// 偏移量先往前後各延伸一點再平滑 (平滑會把峰值削低), 靠近命中幀時收回 0. 躲得開 (Clearance &gt;= SafetyNow) 才回傳 true
+        /// </summary>
+        static bool TryDeflect(List<PoseKey> track, Bomb[] B, Vector3 wrist, float tF, float tL, out List<PoseKey> seg, out int i0, out int i1)
+        {
+            float S0 = tF - 0.15f, S1 = tL + 0.15f;
+            i0 = Mathf.Max(0, LowerBound(track, S0) - 1);
+            i1 = Mathf.Min(track.Count - 1, LowerBound(track, S1));
+            seg = Densify(track, i0, i1, S0, S1);
+            float need = SafetyNow + 0.03f;
+            int n = seg.Count;
+            var rot = new Vector3[n];   // 每一幀的偏移 (軸 * 角度, 度)
+            var locks = new List<float>();
+            for (int k = 0; k < n; k++) if (seg[k].tag == 1) locks.Add(seg[k].t);
+            int lo = LowerBoundBomb(B, S0 - After), hi = LowerBoundBomb(B, S1 + Before);
+            for (int k = 0; k < n; k++)
+            {
+                if (seg[k].tag == 1) continue;
+                float t = seg[k].t;
+                Quaternion q = seg[k].q;
+                Vector3 total = Vector3.zero;
+                for (int it = 0; it * DeflectStep < MaxDeflect; it++)
+                {
+                    float worst = 9f; Vector3 wc = Vector3.zero;
+                    for (int i = lo; i < hi; i++)
+                    {
+                        if (t < B[i].t - Before || t > B[i].t + After) continue;
+                        Vector3 c = B[i].p; c.z = BombHitZ + (B[i].t - t) * BombSpeed;
+                        float d = SaberDist(c, wrist, q) - BombRadius;
+                        if (d < worst) { worst = d; wc = c; }
+                    }
+                    if (worst >= need) break;
+                    // 劍身上離炸彈最近的點 -> 往遠離炸彈的方向轉
+                    Vector3 f = q * Vector3.forward;
+                    Vector3 a = HumanModel.WristForDir(s_isLeft, f);
+                    Vector3 away = (a + f * Mathf.Max(SaberStart, Vector3.Dot(wc - a, f))) - wc;
+                    away -= f * Vector3.Dot(away, f);
+                    if (away.sqrMagnitude < 1e-8f) away = Vector3.Cross(f, Vector3.forward);
+                    Vector3 ax = Vector3.Cross(f, away.normalized);
+                    if (ax.sqrMagnitude < 1e-8f) break;
+                    ax.Normalize();
+                    q = Quaternion.AngleAxis(DeflectStep, ax) * q;
+                    total += ax * DeflectStep;
+                }
+                rot[k] = total;
+            }
+            // 延伸 + 平滑 (按時間), 命中幀附近收回
+            var ext = new Vector3[n];
+            for (int k = 0; k < n; k++)
+            {
+                Vector3 bestV = rot[k];
+                for (int j = 0; j < n; j++)
+                    if (Mathf.Abs(seg[j].t - seg[k].t) <= DeflectSmooth && rot[j].sqrMagnitude > bestV.sqrMagnitude) bestV = rot[j];
+                ext[k] = bestV;
+            }
+            bool anyRot = false;
+            var outSeg = new List<PoseKey>(seg);
+            for (int k = 0; k < n; k++)
+            {
+                if (seg[k].tag == 1) continue;
+                Vector3 acc = Vector3.zero; float ws = 0f;
+                for (int j = 0; j < n; j++)
+                {
+                    float dt = seg[j].t - seg[k].t;
+                    if (Mathf.Abs(dt) > 3f * DeflectSmooth) continue;
+                    float w = Mathf.Exp(-0.5f * dt * dt / (DeflectSmooth * DeflectSmooth));
+                    acc += ext[j] * w; ws += w;
+                }
+                Vector3 v = ws > 0f ? acc / ws : Vector3.zero;
+                float dl = 9f;
+                foreach (float l in locks) dl = Mathf.Min(dl, Mathf.Abs(seg[k].t - l));
+                v *= Smooth(dl / LockRamp);
+                float ang = v.magnitude;
+                if (ang < 0.01f) continue;
+                anyRot = true;
+                var key = outSeg[k];
+                key.q = Quaternion.AngleAxis(ang, v / ang) * key.q;
+                outSeg[k] = key;
+            }
+            if (!anyRot) return false;
+            var tt = new List<PoseKey>(track.Count + n);
+            for (int k = 0; k < i0; k++) tt.Add(track[k]);
+            tt.AddRange(outSeg);
+            for (int k = i1 + 1; k < track.Count; k++) tt.Add(track[k]);
+            if (Clearance(tt, B, wrist, tF, tL) < SafetyNow) return false;
+            seg = outSeg;
+            return true;
         }
 
         // 劍尖沿最短大圓弧從 a 的指向轉到 b 的指向 (Quaternion.Slerp 在兩個姿勢差很大時, 指向會繞到身後/轉一圈);
