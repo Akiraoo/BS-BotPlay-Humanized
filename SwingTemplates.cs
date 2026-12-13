@@ -171,6 +171,21 @@ namespace BotPlay
             return bestT;
         }
 
+        /// <summary>預揮 (sign=-1, τ&lt;0) / 收勢 (sign=+1, τ&gt;0) 在 |τ| ≤ maxTau 內的最大幅度 (度, 正數)</summary>
+        public static float Extreme(int rel, int dir, float gap, int sign, float maxTau)
+        {
+            Candidates(rel, dir);
+            float best = 0f;
+            for (int i = 0; i < TauCount; i++)
+            {
+                float tau = TauStart + i * TauStep;
+                if (tau * sign <= 0f || Mathf.Abs(tau) > maxTau) continue;
+                Eval(rel, dir, gap, tau / Pace, out float al, out _);
+                best = Mathf.Max(best, al * sign);
+            }
+            return best;
+        }
+
         static float Sample(float[] v, float tau)
         {
             float u = (tau - TauStart) / TauStep;

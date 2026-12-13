@@ -323,6 +323,42 @@ namespace BotPlay
                 preScale[k] = lead > maxLead ? lead / maxLead : 1f;
             }
 
+            // 幅度下限: 模板來自本人的資料, 本人很少打很密的譜, 間隔 0.06~0.1 s 的來回揮模板只到 ±60° 左右,
+            // 前揮到不了計分要的 100° (Electric Butterfly E+ 13.7★: 前揮平均 57/70, 世界前幾名 69.9/70, 揮動範圍約 150°, 峰值 6000°/s).
+            // 不夠時把這一筆的預揮 / 收勢角度按比例放大, 但兩刀之間的平均角速度不超過 MaxFastSpeed
+            var preGain = new float[m]; var postGain = new float[m];
+            for (int k = 0; k < m; k++)
+            {
+                preGain[k] = postGain[k] = 1f;
+                if (!AmpFloor) continue;
+                // 附近有炸彈時不放大: 揮大了容易碰到炸彈, 躲炸彈的偏移會把命中拉歪 (visions E+ 2:48 離中心 1 m)
+                if (bombs != null && bombs.Count > 0)
+                {
+                    float a0 = sStart[k] - 0.3f, a1 = sEnd[k] + 0.3f; bool near = false;
+                    foreach (var bb in bombs) if (bb.time >= a0 && bb.time <= a1) { near = true; break; }
+                    if (near) continue;
+                }
+                int dPre = SwingTemplates.DirClass(dir[strokes[k][0]]), dPost = SwingTemplates.DirClass(dir[strokes[k][1]]);
+                if (k > 0 && relPrev[k] >= SwingTemplates.Rel135 && gapPrev[k] <= FloorMaxGap)
+                {
+                    float half = 0.5f * gapPrev[k];
+                    float ext = SwingTemplates.Extreme(relPrev[k], dPre, gapPrev[k], -1, half / Mathf.Max(1f, preScale[k]) * preScale[k]);
+                    // 兩個方塊離得遠 (例如左下 -> 右上) 時, 從最遠點回來本來就多轉了兩者之間的角度, 不用再放大那麼多;
+                    // 不扣的話整段要轉的角度太大, 劍趕不上命中 (visions E+ 2:48 命中時還指著上一個方塊)
+                    float sep = Vector3.Angle(v[strokes[k - 1][1]], v[strokes[k][0]]);
+                    float want = Mathf.Min(FloorPreAngle - sep, MaxFastSpeed * half);
+                    if (ext > 1f && ext < want) preGain[k] = Mathf.Min(MaxAmpGain, want / ext);
+                }
+                if (k + 1 < m && relNext[k] >= SwingTemplates.Rel135 && gapNext[k] <= FloorMaxGap)
+                {
+                    float half = 0.5f * gapNext[k];
+                    float ext = SwingTemplates.Extreme(relNext[k], dPost, gapNext[k], +1, half);
+                    float sep = Vector3.Angle(v[strokes[k][1]], v[strokes[k + 1][0]]);
+                    float want = Mathf.Min(FloorPostAngle - sep, MaxFastSpeed * half);
+                    if (ext > 1f && ext < want) postGain[k] = Mathf.Min(MaxAmpGain, want / ext);
+                }
+            }
+
             // ---------- 4. 用真人揮刀模板生成統一的關鍵幀軌道 ----------
             //  命中幀之間: 上一筆的後揮模板 和 下一筆的預揮模板 混合 (在下一筆的揮動座標系裡對角度插值,
             //  這樣同向復位時劍會從前方/側邊繞回去, 來回揮時則是一條帶 8 字偏移的往返弧)
@@ -353,13 +389,13 @@ namespace BotPlay
             {
                 int i = strokes[k][0];
                 SwingTemplates.Eval(relPrev[k], SwingTemplates.DirClass(dir[i]), gapPrev[k], (t - sStart[k]) * preScale[k], out a, out b);
-                float g = Amp(k); a *= g; b *= g;
+                float g = Amp(k); a *= g * preGain[k]; b *= g;
             }
             void PostAB(int k, float t, out float a, out float b)
             {
                 int i = strokes[k][1];
                 SwingTemplates.Eval(relNext[k], SwingTemplates.DirClass(dir[i]), gapNext[k], t - sEnd[k], out a, out b);
-                float g = Amp(k); a *= g; b *= g;
+                float g = Amp(k); a *= g * postGain[k]; b *= g;
             }
             // 預揮視窗: 從最遠點再往前留一點準備時間
             float PreWindow(int k) => Mathf.Min(0.75f, SwingTemplates.PreExtremeLead(relPrev[k], SwingTemplates.DirClass(dir[strokes[k][0]]), gapPrev[k]) / preScale[k] + 0.15f);
@@ -701,7 +737,13 @@ namespace BotPlay
         }
         const float ViaDotStart = -0.5f;   // 夾角超過 120° 才開始偏向 hint 那側
         public static int Legacy = 0;   // debug: 位元 1 = 關鍵幀用 Quaternion.Slerp, 2 = 躲炸彈過渡不繞前方, 4 = 收勢->預揮 直接 Slerp
-        public static float StripSwingAmp = 0.3f;   // 長串頭尾的預揮 / 收勢幅度 (相對一般模板)
+        public static float StripSwingAmp = 0.3f;
+        public static bool AmpFloor = true;
+        public static float FloorPreAngle = 115f;    // 預揮至少這麼大 (計分要 100°, 之後的平滑會吃掉一些)
+        public static float FloorPostAngle = 115f;   // 來回揮時收勢就是下一刀的預揮, 一樣大
+        public static float MaxFastSpeed = 4500f;    // 放大後半個間隔內的平均角速度上限 (度/秒); 世界前幾名在 16 NPS 的段落峰值約 6000
+        public static float MaxAmpGain = 2.2f;
+        public static float FloorMaxGap = 0.15f;     // 只放大間隔這麼短的來回揮 (更長的間隔本人的模板已經夠大, 再放大只會多出猛甩)   // 長串頭尾的預揮 / 收勢幅度 (相對一般模板)
         public static float RouteTurnRate = 900f;   // 收勢 -> 預揮 插值的中間點每秒最多轉幾度
 
         static PoseKey HitKey(NoteSwingData s)

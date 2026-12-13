@@ -32,6 +32,8 @@ namespace BotPlay.Tools
             string cos = opt(a, "--cut-offset", null); if (cos != null) NoteSwingPlanner.CutOffsetScale = float.Parse(cos, System.Globalization.CultureInfo.InvariantCulture);   // 切點偏離中心的習慣保留比例 (0 = 正中心)
             if (Array.IndexOf(a, "--no-deflect") >= 0) BombAvoider.Deflect = false;   // debug: 炸彈一律用躲避姿勢 (舊版)
             string fps = opt(a, "--fps", null); if (fps != null) MotionGenerator.Fps = float.Parse(fps, System.Globalization.CultureInfo.InvariantCulture);   // debug: 輸出幀率 (預設 144)
+            string fmg = opt(a, "--floor-gap", null); if (fmg != null) NoteSwingPlanner.FloorMaxGap = float.Parse(fmg, System.Globalization.CultureInfo.InvariantCulture);
+            if (a.Contains("--no-amp-floor")) NoteSwingPlanner.AmpFloor = false;   // debug: 快速來回揮不放大幅度 (舊版)
             if (a.Contains("--no-pace")) SwingTemplates.PaceByNjs = false;   // debug: 不按 NJS 調整揮刀節奏 (舊版)
             string mtw = opt(a, "--max-twist", null); if (mtw != null) PoseCalculator.MaxTwistInWindow = float.Parse(mtw, System.Globalization.CultureInfo.InvariantCulture);   // debug: 0.6 秒內最多扭轉 (大數字 = 舊版)
             string hcs = opt(a, "--head-soft", null); if (hcs != null) MotionGenerator.HeadClearSoft = float.Parse(hcs, System.Globalization.CultureInfo.InvariantCulture);   // debug
