@@ -27,6 +27,8 @@ namespace BotPlay.Tools
             string lkb = opt(a, "--lim-below", null); if (lkb != null) HumanModel.LimitKneeBelow = float.Parse(lkb, System.Globalization.CultureInfo.InvariantCulture);   // debug
             string lov = opt(a, "--lim-over", null); if (lov != null) HumanModel.LimitOver = float.Parse(lov, System.Globalization.CultureInfo.InvariantCulture);   // debug
             string hcl = opt(a, "--head-clear", null); if (hcl != null) MotionGenerator.HeadClear = float.Parse(hcl, System.Globalization.CultureInfo.InvariantCulture);   // debug
+            string hpb = opt(a, "--head-bias", null); if (hpb != null) MotionGenerator.HeadPushBias = float.Parse(hpb, System.Globalization.CultureInfo.InvariantCulture);   // debug: 躲頭推開方向的偏好 (0 = 舊版)
+            if (Array.IndexOf(a, "--no-head-tilt") >= 0) NoteSwingPlanner.HeadTilt = false;   // debug: 預揮穿頭時不歪揮動方向 (舊版)
             string hcs = opt(a, "--head-soft", null); if (hcs != null) MotionGenerator.HeadClearSoft = float.Parse(hcs, System.Globalization.CultureInfo.InvariantCulture);   // debug
             string ec = opt(a, "--eye-clear", null); if (ec != null) MotionGenerator.EyeClear = float.Parse(ec, System.Globalization.CultureInfo.InvariantCulture);   // debug
             string bsw = opt(a, "--bomb-sway", null); if (bsw != null) PoseCalculator.BombSway = float.Parse(bsw, System.Globalization.CultureInfo.InvariantCulture);   // debug

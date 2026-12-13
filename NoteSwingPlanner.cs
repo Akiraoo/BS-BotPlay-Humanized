@@ -154,13 +154,63 @@ namespace BotPlay
         }
 
         // 第一刀從上往下, 之後上下交替; 能一刀砍的(按普通模式的 ForceChainGap/DotChainGap/ChainGap/ChainAlign 判定)合成一刀
+        /// <summary>
+        /// 預揮路徑穿過頭時, 把那一刀的揮動方向往旁邊歪一點 (遊戲裡箭頭方向 ±60° 內都算切對), 預揮就從頭的側邊經過.
+        /// 不然躲頭只能事後把劍硬推開, 推的方向和揮動方向不合時劍會繞頭半圈再一下甩回來 (awful E+ 0:29 右手 ← 接 ↓, 一幀 3000°/s).
+        /// 做法: 先照原樣規劃, 找出預揮劍身進到頭心 HeadTiltPen 以內的筆畫, 往兩邊各試 HeadTiltAngles, 每一筆挑穿頭最少的, 再規劃一次.
+        /// </summary>
+        public static float[] HeadTiltAngles = { 20f, 30f, 40f };
+        public static float HeadTiltPen = 0.04f;
+        public static float HeadTiltClean = 0.025f;   // 歪完要穿頭不超過這個才採用   // 劍身離頭心比 MotionGenerator.HeadClear 還近這麼多 (米) 才歪
+        public static bool HeadTilt = true;        // debug: false = 不歪 (舊版)
+
         public static List<NoteSwingData> PlanSwings(List<NoteData> notes, List<NoteData> bombs, Vector3 wristPos, bool isLeft, bool noArrows = false)
+        {
+            var res = PlanSwingsCore(notes, bombs, wristPos, isLeft, noArrows, null, out var pen, out _, out var sorted);
+            if (!HeadTilt || noArrows || pen == null) return res;
+            int n = pen.Length;
+            var cand = new List<int>();
+            for (int i = 0; i < n; i++) if (pen[i] > HeadTiltPen && HasDirection(sorted[i])) cand.Add(i);
+            if (cand.Count == 0) return res;
+
+            var best = new float[n];
+            var bestPen = (float[])pen.Clone();
+            var bestTravel = new float[n];
+            for (int i = 0; i < n; i++) bestTravel[i] = float.MaxValue;
+            foreach (float ang in HeadTiltAngles)
+                foreach (float sgn in new[] { 1f, -1f })
+                {
+                    var tilt = new float[n];
+                    foreach (int i in cand) tilt[i] = sgn * ang;
+                    PlanSwingsCore(notes, bombs, wristPos, isLeft, noArrows, tilt, out var p2, out var tr2, out _);
+                    // 只採用歪完就不穿頭的 (只穿淺一點的反而會多一次扭); 都不穿頭時挑預揮轉得最少的 (從同一側回來, 不從背後繞)
+                    foreach (int i in cand)
+                        if (p2[i] <= HeadTiltClean && tr2[i] < bestTravel[i]) { bestPen[i] = p2[i]; bestTravel[i] = tr2[i]; best[i] = tilt[i]; }
+                }
+            bool any = false;
+            foreach (int i in cand) if (best[i] != 0f) { any = true; Plugin.Log?.Debug($"[HeadTilt] {(isLeft ? "L" : "R")} t={sorted[i].time:F2} 歪 {best[i]:F0}° 穿頭 {pen[i]:F2} -> {bestPen[i]:F2} m"); }
+            return any ? PlanSwingsCore(notes, bombs, wristPos, isLeft, noArrows, best, out _, out _, out _) : res;
+        }
+
+        static List<NoteSwingData> PlanSwingsCore(List<NoteData> notes, List<NoteData> bombs, Vector3 wristPos, bool isLeft, bool noArrows,
+                                                   float[] tilt, out float[] headPen, out float[] preTravel, out List<NoteData> sortedNotes)
         {
             // ---------- 1. 決定每一刀的方向, 以及是否和上一刀合併成一刀 ----------
             notes = PlanDirections(notes, bombs, wristPos, isLeft, noArrows, out var dir, out var chained);
+            sortedNotes = notes;
+            headPen = null; preTravel = null;
             int n = notes.Count;
             var result = new List<NoteSwingData>(n);
             if (n == 0) return result;
+            if (tilt != null)
+            {
+                float cur = 0f;
+                for (int i = 0; i < n; i++)
+                {
+                    if (!chained[i]) cur = tilt[i];   // 同一筆 (連打) 一起歪
+                    if (cur != 0f) dir[i] = Quaternion.AngleAxis(cur, Vector3.forward) * dir[i];
+                }
+            }
 
             var v = new Vector3[n];          // 手腕 -> 方塊 的視線方向 (手腕位置不變)
             var axis = new Vector3[n];       // 揮動平面法線
@@ -410,6 +460,29 @@ namespace BotPlay
                         var f = key.q * Vector3.forward;
                         Plugin.Log?.Info($"key {(isLeft ? "L" : "R")} t={key.t:F4} tag={key.tag} f=({f.x:F2},{f.y:F2},{f.z:F2})");
                     }
+
+            // 每一筆的預揮 (上一筆結束 -> 這一筆命中前) 劍身最深進到頭心多少 (米, 靜止站姿的頭)
+            {
+                headPen = new float[n]; preTravel = new float[n];
+                Vector3 lastF = Vector3.zero;
+                Vector3 hc = HumanModel.HeadBase - new Vector3(0f, 0f, MotionGenerator.HeadCenterBack);
+                int k = 0;
+                foreach (var key in track)
+                {
+                    while (k < m && key.t > sStart[k] - 0.01f) k++;
+                    if (k == 0 || k >= m || key.t <= sEnd[k - 1] + 0.01f) { lastF = Vector3.zero; continue; }
+                    Vector3 f = HumanModel.LimitForward(isLeft, key.q * Vector3.forward);   // 之後 PoseCalculator 會套指向限位
+                    if (lastF != Vector3.zero) preTravel[strokes[k][0]] += Vector3.Angle(lastF, f);
+                    lastF = f;
+                    Vector3 w = HumanModel.WristForDir(isLeft, f);
+                    Vector3 hv = hc - w;
+                    float along = Vector3.Dot(hv, f);
+                    if (along <= 0f || along >= 1.6f) continue;
+                    float pen = MotionGenerator.HeadClear - (hv - f * along).magnitude;
+                    int i0 = strokes[k][0];
+                    if (pen > headPen[i0]) headPen[i0] = pen;
+                }
+            }
 
             // 加密/偏移會改變下標, 所以按 tag 重新定位命中幀和每筆結束幀
             {

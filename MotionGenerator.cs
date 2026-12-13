@@ -142,8 +142,8 @@ namespace BotPlay
             for (int i = 0; i < totalFrames; i++)
             {
                 Vector3 hc = m.headPos[i] - m.headRot[i] * new Vector3(0f, 0f, HeadCenterBack);
-                m.leftRot[i] = AvoidHead(m.leftPos[i], m.leftRot[i], hc, ref headL, dt);
-                m.rightRot[i] = AvoidHead(m.rightPos[i], m.rightRot[i], hc, ref headR, dt);
+                m.leftRot[i] = AvoidHead(m.leftPos[i], m.leftRot[i], hc, m.headRot[i], -1f, ref headL, dt);
+                m.rightRot[i] = AvoidHead(m.rightPos[i], m.rightRot[i], hc, m.headRot[i], 1f, ref headR, dt);
                 // 劍柄別插進眼睛: 劍柄 (手腕 ~ 控制器前 5 cm) 離頭顯太近時, 把整隻手往外推
                 m.leftPos[i] = AvoidEyes(m.leftPos[i], m.leftRot[i], m.headPos[i], ref eyeL, dt);
                 m.rightPos[i] = AvoidEyes(m.rightPos[i], m.rightRot[i], m.headPos[i], ref eyeR, dt);
@@ -261,7 +261,15 @@ namespace BotPlay
             return wrist;
         }
 
-        static Quaternion AvoidHead(Vector3 wrist, Quaternion rot, Vector3 hc, ref PushState st, float dt)
+        /// <summary>
+        /// 劍正好指著頭心時 "往哪邊推" 沒有定義 (劍的指向在 垂直於 手腕->頭心 平面上的分量 ~ 0), 一點點待機微動就讓推開方向整圈亂轉:
+        /// awful E+ 1:03 右手上切後停在頭上, 劍繞著頭轉了一圈多. 所以推開方向加一點偏好 = 往這隻手那側 + 往上 (真人上揮收勢停在頭的同側上方),
+        /// 劍明顯偏一邊時 (分量 &gt;&gt; 這個) 照原本的方向推
+        /// </summary>
+        public static float HeadPushBias = 0.3f;
+        public static float HeadPushDegenerate = 0.35f;   // 劍和 手腕->頭心 的夾角 sin 小於這個 (約 20°) 才算 "正對頭心"
+
+        static Quaternion AvoidHead(Vector3 wrist, Quaternion rot, Vector3 hc, Quaternion headRot, float handSide, ref PushState st, float dt)
         {
             Vector3 f = rot * Vector3.forward;
             Vector3 v = hc - wrist;
@@ -277,6 +285,14 @@ namespace BotPlay
             Vector3 h = v / dist;
             // 推開方向 = 劍的指向在 "垂直於 手腕->頭心" 平面上的分量 (就是原本的 -perp 方向)
             Vector3 raw = f - h * Vector3.Dot(f, h);
+            // 只在劍幾乎正對頭心時 (原本的推開方向不穩定) 才加偏好; 劍明顯偏一邊、或已經離開頭附近時照原本的方向
+            float degen = near ? 1f - BotPlayMath.SmoothStep(raw.magnitude / HeadPushDegenerate) : 0f;
+            if (degen > 0f)
+            {
+                Vector3 pref = headRot * new Vector3(handSide, 0.7f, 0f);
+                pref -= h * Vector3.Dot(pref, h);
+                if (pref.sqrMagnitude > 1e-6f) raw += pref.normalized * (HeadPushBias * degen);
+            }
             if (raw.sqrMagnitude > 1e-8f) raw.Normalize();
             else raw = st.active ? st.dir : Vector3.Cross(f, Vector3.up).normalized;
             if (!st.active) { st.active = true; st.dir = raw; }
