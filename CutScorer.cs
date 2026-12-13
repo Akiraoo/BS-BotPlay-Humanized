@@ -30,6 +30,10 @@ namespace BotPlay
         }
 
         public const float TipDistance = 0.85f;
+        // 遊戲判定切擊的時間比方塊中心通過早多少 (秒): 碰撞框有厚度, 劍越慢越早碰到. 伺服器重算 115 E+ 量到 提早 ≈ 0.19 m / 劍速, 最多約 12 ms
+        public static float ContactK = 0.19f, ContactMax = 0.012f;
+        public static float ContactLead(float tipSpeed) => tipSpeed > 1f ? Mathf.Clamp(ContactK / tipSpeed, 0f, ContactMax) : ContactMax;
+        public static bool GameStylePlane = true;
         public const float PreWindow = 1.0f, PostWindow = 0.5f, CutLead = 15f, NormalSoft = 75f, NormalMax = 90f;
 
         static readonly Dictionary<NoteData, Cut> _empty = new Dictionary<NoteData, Cut>();
@@ -60,6 +64,20 @@ namespace BotPlay
                 nrm = nrm.sqrMagnitude > 1e-10f ? nrm.normalized : Vector3.right;
                 Vector3 c = sw.noteCenter;
                 float signed = Vector3.Dot(c - pos[i], nrm);
+                if (GameStylePlane)
+                {
+                    // 照遊戲的方式量: 提早 ContactLead 的那一幀, 切面 = 過手、含劍身和劍尖這一幀的移動; 方塊那時還在 z 比較遠的地方
+                    float lead = ContactLead(v.magnitude);
+                    int j = Mathf.Clamp(Mathf.RoundToInt((sw.time - lead - m.t0) / m.dt), 2, n - 3);
+                    Vector3 mv = Tip(j) - Tip(j - 1);
+                    Vector3 gn = Vector3.Cross(f[j], mv);
+                    if (gn.sqrMagnitude > 1e-10f)
+                    {
+                        gn.Normalize();
+                        Vector3 cj = c + Vector3.forward * (BombAvoider.BombSpeed * (sw.time - (m.t0 + j * m.dt)));
+                        signed = Vector3.Dot(cj - pos[j], gn);
+                    }
+                }
                 Vector3 axis = Vector3.Cross(f[i - 1], f[i + 1]);
                 axis = axis.sqrMagnitude > 1e-12f ? axis.normalized : nrm;
                 float before = SwingAngle(f, i, -1, axis, Mathf.RoundToInt(PreWindow / m.dt)) / 100f;

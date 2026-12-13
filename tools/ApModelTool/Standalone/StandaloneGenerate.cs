@@ -33,6 +33,12 @@ namespace BotPlay.Tools
             if (Array.IndexOf(a, "--no-deflect") >= 0) BombAvoider.Deflect = false;   // debug: 炸彈一律用躲避姿勢 (舊版)
             string fps = opt(a, "--fps", null); if (fps != null) MotionGenerator.Fps = float.Parse(fps, System.Globalization.CultureInfo.InvariantCulture);   // debug: 輸出幀率 (預設 144)
             string fmg = opt(a, "--floor-gap", null); if (fmg != null) NoteSwingPlanner.FloorMaxGap = float.Parse(fmg, System.Globalization.CultureInfo.InvariantCulture);
+            string ph = opt(a, "--pin-hold", null); if (ph != null) { var v = ph.Split(','); PoseCalculator.PinHoldBefore = float.Parse(v[0], System.Globalization.CultureInfo.InvariantCulture); PoseCalculator.PinHoldAfter = float.Parse(v[1], System.Globalization.CultureInfo.InvariantCulture); }   // debug: 0,0 = 舊版
+            string nz = opt(a, "--note-z0", null); if (nz != null) NoteSwingPlanner.NoteZ0 = float.Parse(nz, System.Globalization.CultureInfo.InvariantCulture);   // debug: 0.72 = 舊版
+            string ny = opt(a, "--note-y", null); if (ny != null) BotPlayMath.NoteYAdjust = float.Parse(ny, System.Globalization.CultureInfo.InvariantCulture);   // debug: 0 = 舊版
+            if (a.Contains("--no-contact-lead")) PoseCalculator.ContactLead = false;   // debug: 對準方塊中心通過的時刻 (舊版)
+            if (a.Contains("--old-scorer")) CutScorer.GameStylePlane = false;   // debug: 本機計分用命中瞬間的切面 (舊版)
+            if (a.Contains("--no-plane-hold")) PoseCalculator.PlaneHold = false;   // debug: 命中前後不壓平刀路 (舊版)
             if (a.Contains("--no-amp-floor")) NoteSwingPlanner.AmpFloor = false;   // debug: 快速來回揮不放大幅度 (舊版)
             if (a.Contains("--no-pace")) SwingTemplates.PaceByNjs = false;   // debug: 不按 NJS 調整揮刀節奏 (舊版)
             string mtw = opt(a, "--max-twist", null); if (mtw != null) PoseCalculator.MaxTwistInWindow = float.Parse(mtw, System.Globalization.CultureInfo.InvariantCulture);   // debug: 0.6 秒內最多扭轉 (大數字 = 舊版)

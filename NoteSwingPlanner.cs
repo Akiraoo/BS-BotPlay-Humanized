@@ -604,7 +604,13 @@ namespace BotPlay
         /// 抽樣照做, 讓其他隨機數 (深度等) 不變. ApModelTool generate --cut-offset 1 可以生成照習慣的版本
         /// </summary>
         public static float CutOffsetScale = 0f;
-        public static float MinDepth = 0.8f, MinStackDepth = 1.4f;   // 切的時候方塊至少離多遠 (米): 單塊 / 一刀好幾塊
+        public static float MinDepth = 0.8f, MinStackDepth = 1.4f;
+        /// <summary>
+        /// 方塊中心在 note.time 時的 z (米). 原本用炸彈的 0.72, 但方塊不一樣: 本人 12 份回放的切點 z = 0.88~0.90 + NJS × (方塊時間 - 切的時間),
+        /// 用伺服器重算 bot 115 E+ 的切面距離校準, 0.90 最吻合 (本機算的和伺服器平均差 0.7 cm). 用 0.72 的話瞄準點比方塊近 0.14~0.17 m, 劍身斜著指過去, 切面偏離真正的中心幾公分
+        /// (伺服器準度 11.9/15, 本機以為 14.9)
+        /// </summary>
+        public static float NoteZ0 = 0.90f;   // 切的時候方塊至少離多遠 (米): 單塊 / 一刀好幾塊
 
         /// <summary>
         /// 按模型的 style.cuts 決定每一刀: 命中時間 hitT (提早切), 方塊在那時的中心 center, 劍要穿過的點 aim (中心 - 偏移 × 法線).
@@ -648,7 +654,8 @@ namespace BotPlay
                 for (int i = i0; i <= i1; i++)
                 {
                     hitT[i] = notes[i].time - lead;
-                    Vector3 c = BotPlayMath.GetNotePos(notes[i]); c.z = depth;
+                    // 深度習慣 (depth) 是照訓練器的 0.72 + NJS × 提早 換算的, 只用來決定提早多少; 方塊實際的位置要用 NoteZ0
+                    Vector3 c = BotPlayMath.GetNotePos(notes[i]); c.z = NoteZ0 + lead * BombAvoider.BombSpeed;
                     center[i] = c;
                     Vector3 nc = axis[i] * CutStyle.CanonSign(axis[i].x, axis[i].y, !isLeft);
                     aim[i] = c - nc * off;

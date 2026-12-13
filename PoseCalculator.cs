@@ -334,6 +334,9 @@ namespace BotPlay
         public const float RollConfidence = 0.35f;  // 真人模型的扭轉向量長度低於這個值 -> 信心不足, 彈簧變軟, 保持當前扭轉
         public static float ArmSmoothSigma = 0.050f; // 手臂(位置)跟隨劍指向的延遲: 手臂比手腕重, 快速甩劍主要是手腕在動
         public const float HitPinWindow = 0.040f;   // 命中前後這麼長時間內把劍拉回精確對準方塊
+        public static float PinHoldBefore = 0f, PinHoldAfter = 0f;   // 平頂對準的範圍 (秒); 0, 0 = 只在命中瞬間. 試過 25 ms / 8 ms: 伺服器預測沒有變好
+        public static bool PlaneHold = false;    // 命中前後把刀路壓平. 試過: 伺服器預測沒有變好
+        public static bool ContactLead = false;  // 對準碰到碰撞框時的方塊位置. 試過: 伺服器預測反而變差 (準度 14.56 -> 14.02)
         public const int AimIterations = 3;         // 手臂位置 <-> 命中對準 的迭代次數 (多算幾次換更準的軌跡)
 
         /// <summary>
@@ -415,6 +418,7 @@ namespace BotPlay
             // ---- 手臂位置 <-> 命中對準 迭代 ----
             var wrist = new Vector3[ns];
             int pinR = Mathf.CeilToInt(HitPinWindow / sdt) + 1;
+            int holdB = Mathf.CeilToInt(PinHoldBefore / sdt), holdA = Mathf.CeilToInt(PinHoldAfter / sdt);
             for (int it = 0; it < AimIterations; it++)
             {
                 ComputeWrists(q, isLeft, ctx, t0, pad, sdt, wrist);
@@ -427,11 +431,52 @@ namespace BotPlay
                     float fr = u - i0;
                     Vector3 curF = (Quaternion.Slerp(q[i0], q[i0 + 1], fr) * Vector3.forward).normalized;
                     Vector3 w = Vector3.Lerp(wrist[i0], wrist[i0 + 1], fr);
-                    Vector3 exactF = (ctx.hitTargets[h] - w).normalized;
-                    Quaternion corr = Quaternion.FromToRotation(curF, exactF);
-                    for (int i = Mathf.Max(0, i0 - pinR); i <= Mathf.Min(ns - 1, i0 + 1 + pinR); i++)
+                    Vector3 aimAt = ctx.hitTargets[h];
+                    if (ContactLead && i0 >= 1 && i0 + 2 < ns)
                     {
-                        float d = Mathf.Abs((i - u) * sdt) / HitPinWindow;
+                        // 遊戲在劍碰到碰撞框時就判定 (比中心通過早 K / 劍速, 伺服器重算 115 E+ 量到 K ≈ 0.19 m),
+                        // 那時方塊還在比較遠的地方: 對準那時候的位置, 切面才會通過中心
+                        float ang = Vector3.Angle(q[i0 - 1] * Vector3.forward, q[i0 + 2] * Vector3.forward) * Mathf.Deg2Rad / (3f * sdt);
+                        float lead = CutScorer.ContactLead(ang * CutScorer.TipDistance);
+                        aimAt += Vector3.forward * (BombAvoider.BombSpeed * lead);
+                    }
+                    Vector3 exactF = (aimAt - w).normalized;
+                    // 命中前後把指向壓進 "過方塊中心、沿揮刀方向" 的平面, 讓這段刀路是一片平面 (遊戲取的是碰到碰撞框那一幀的切面)
+                    if (PlaneHold && i0 >= 1 && i0 + 2 < ns)
+                    {
+                        Vector3 tan = (q[i0 + 2] * Vector3.forward) - (q[i0 - 1] * Vector3.forward);
+                        tan -= exactF * Vector3.Dot(tan, exactF);
+                        if (tan.sqrMagnitude > 1e-8f)
+                        {
+                            tan.Normalize();
+                            int a0 = Mathf.Max(0, i0 - holdB - pinR), a1 = Mathf.Min(ns - 1, i0 + 1 + holdA + pinR);
+                            for (int i = a0; i <= a1; i++)
+                            {
+                                float dtp = (i - u) * sdt;
+                                float over = dtp < 0f ? Mathf.Max(0f, -dtp - PinHoldBefore) : Mathf.Max(0f, dtp - PinHoldAfter);
+                                float d = over / HitPinWindow;
+                                if (d >= 1f) continue;
+                                float k = 1f - BotPlayMath.SmoothStep(d);
+                                Vector3 toC = aimAt - wrist[i];
+                                Vector3 nrm = Vector3.Cross(toC, tan);
+                                if (nrm.sqrMagnitude < 1e-8f) continue;
+                                nrm.Normalize();
+                                Vector3 f = q[i] * Vector3.forward;
+                                Vector3 g = (f - nrm * (Vector3.Dot(f, nrm) * k)).normalized;
+                                q[i] = Quaternion.FromToRotation(f, g) * q[i];
+                            }
+                            curF = (Quaternion.Slerp(q[i0], q[i0 + 1], fr) * Vector3.forward).normalized;
+                        }
+                    }
+                    Quaternion corr = Quaternion.FromToRotation(curF, exactF);
+                    for (int i = Mathf.Max(0, i0 - pinR - holdB); i <= Mathf.Min(ns - 1, i0 + 1 + pinR + holdA); i++)
+                    {
+                        // 命中前 PinHoldBefore ~ 命中後 PinHoldAfter 整段用同一個修正 (平頂), 外面再淡出.
+                        // 遊戲是在劍第一次碰到方塊碰撞框的那一幀取切面, 比方塊中心早 0~30 ms (伺服器重算 115 E+: 中位早 4 ms);
+                        // 只在命中瞬間拉準的話, 那一幀切面還在轉, 離中心 4~13 cm (伺服器準度 11.9/15, 本機算 14.9)
+                        float dtp = (i - u) * sdt;
+                        float over = dtp < 0f ? Mathf.Max(0f, -dtp - PinHoldBefore) : Mathf.Max(0f, dtp - PinHoldAfter);
+                        float d = over / HitPinWindow;
                         if (d >= 1f) continue;
                         float k = 1f - BotPlayMath.SmoothStep(d);
                         q[i] = Quaternion.Slerp(Quaternion.identity, corr, k) * q[i];

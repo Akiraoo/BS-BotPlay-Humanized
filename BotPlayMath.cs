@@ -16,6 +16,8 @@ namespace BotPlay
         public static float PlayerHeight { get { var b = ModelManager.Current?.body; return b != null && b.height > 1f ? b.height : BaseHeadHeight; } }
         public static float HeadHeight { get { var b = ModelManager.Current?.body; return b != null && b.headHeight > 1f ? b.headHeight : BaseHeadHeight; } }
         public static float NoteYOffset => 0.5f * (PlayerHeight - BaseHeadHeight);
+        // 伺服器重算 bot 回放 (115 E+) 的切面距離, 方塊中心比上面的公式低約 2 cm 時最吻合 (下 / 中 / 上排 -2 / -1 / -4.5 cm)
+        public static float NoteYAdjust = -0.02f;
         // 蹲下時頭的高度; 模型有蹲牆習慣時, 下降量按 "這個模型 / 作者參考值 0.56 m" 的比例調整
         public static float DuckHeight
         {
@@ -133,7 +135,7 @@ namespace BotPlay
         {
             Vector2 g = NoteGrid(note);
             float noteX = (g.x - 1.5f) * 0.60f;
-            float noteY = 0.72f + g.y * 0.53f + NoteYOffset; // 身高 1.50 時 Layer 0: 0.72, 1: 1.25, 2: 1.78
+            float noteY = 0.72f + g.y * 0.53f + NoteYOffset + NoteYAdjust; // 身高 1.50 時 Layer 0: 0.72, 1: 1.25, 2: 1.78
             return new Vector3(noteX, noteY, CutDistanceZ);
         }
 
