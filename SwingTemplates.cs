@@ -109,8 +109,20 @@ namespace BotPlay
                     }
                 }
             }
-            alpha = Compress(Mathf.Lerp(Sample(a.alpha, tau), Sample(b.alpha, tau), w));
-            beta = Mathf.Lerp(Sample(a.beta, tau), Sample(b.beta, tau), w);
+            float ta = Valid(a, tau), tb = Valid(b, tau);
+            alpha = Compress(Mathf.Lerp(Sample(a.alpha, ta), Sample(b.alpha, tb), w));
+            beta = Mathf.Lerp(Sample(a.beta, ta), Sample(b.beta, tb), w);
+        }
+
+        /// <summary>
+        /// 模板只在 |τ| &lt; 這一組的最短間隔 內代表"這兩刀之間"的動作; 更早 (預揮) / 更晚 (後揮) 的部分其實是上一刀之前 / 下一刀之後的揮動.
+        /// 間隔比模板組長時 (例如 0.86 s 用 0.5–0.75 s 那組), 超出的部分停在有效範圍的邊上,
+        /// 不然來回揮 (← 然後 →) 會先把劍甩到錯的那一邊再甩回來, 多畫一整圈 (50 Ways E+ 0:55)
+        /// </summary>
+        static float Valid(Template t, float tau)
+        {
+            float lim = 0.95f * Mathf.Max(t.gap0, 0.5f * t.Center);
+            return Mathf.Clamp(tau, -lim, lim);
         }
 
         // 超過 AmplitudeKnee 的揮動幅度按 AmplitudeSlope 壓縮, 只防極端角度 (追蹤跳變); 指向軟限位 (<=125°) 另外防戳到頭.
