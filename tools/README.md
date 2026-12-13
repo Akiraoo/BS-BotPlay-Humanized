@@ -40,8 +40,13 @@ ApModelTool keygen <私鑰.xml> <公鑰.xml>
 
 bot 帳號在 beatleader.com 的 Developer Portal 建立（分類選 Human-like），密碼用該頁的 Reset password 設定。
 
-**視窗版（建議）**：`dotnet build tools/BotUploadGui -c Release`，打開 `tools/BotUploadGui/bin/Release/net10.0-windows/BotUploadGui.exe`。
-會自動找到遊戲的 `UserData/BeatLeader/ReplayerCache`（遊戲內 BotPlay 存回放的地方），勾選 → 填 bot 帳號和密碼 → 上傳。只記住帳號名稱和資料夾（`%APPDATA%\BotPlay\BotUploadGui.json`），密碼不存檔。
+**視窗版（建議）**：`dotnet build tools/BotUploadGui -c Release`，打開 `tools/BotUploadGui/bin/Release/net10.0-windows/BotUploadGui.exe`（視窗標題「BotPlay 工具」）。
+
+- **① 生成回放**：搜尋自訂譜 → 勾難度（可多個）→ 選模型（預設是遊戲裡 BotPlay 目前選的）→ 生成。
+  直接呼叫 ApModelTool 的遊戲外生成器（和 `ApModelTool generate` 同一份程式），預設存到遊戲的 `UserData/BeatLeader/ReplayerCache`。
+- **② 上傳到 BeatLeader**：自動找到同一個資料夾，勾選 → 填 bot 帳號和密碼 → 上傳。生成完會自動重新整理這一頁。
+
+只記住路徑、模型和帳號名稱（`%APPDATA%\BotPlay\BotUploadGui.json`），密碼不存檔。
 
 命令列版（和視窗版共用 `tools/BotUpload/Uploader.cs`）：
 

@@ -10,9 +10,13 @@
     <AssemblyName>BotUploadGui</AssemblyName>
   </PropertyGroup>
 
-  <!-- 和命令列版共用上傳邏輯 / .bsor 檔頭讀取 -->
+  <!-- 生成: 直接呼叫 ApModelTool 的遊戲外生成器 (和遊戲內同一份程式); .bsor 讀取也用它裡面的 Core -->
   <ItemGroup>
-    <Compile Include="..\..\Core\BsorReader.cs" Link="Core\BsorReader.cs" />
+    <ProjectReference Include="..\ApModelTool\ApModelTool.csproj" />
+  </ItemGroup>
+
+  <!-- 上傳: 和命令列版 BotUpload 共用 -->
+  <ItemGroup>
     <Compile Include="..\BotUpload\Uploader.cs" Link="Shared\Uploader.cs" />
   </ItemGroup>
 
