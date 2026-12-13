@@ -91,9 +91,13 @@ namespace BotPlay
                 float Key(NoteData x) { var p = BotPlayMath.GetNotePos(x); return Vector3.Dot(p, d); }
                 group.Sort((a, b) =>
                 {
-                    int c = HasDirection(a).CompareTo(HasDirection(b));                 // 點塊在前
+                    // 沿揮刀方向先後 (點塊也一樣): 原本點塊一律排在前面, 箭頭在上、點塊在下的往下切會先切下面的點塊再回頭切上面的箭頭,
+                    // 刀路在命中時勾一下, 前揮只剩 10% (Replay E+ 0:32, 144 Hz 才量得到)
+                    int c = d != Vector3.zero ? Mathf.RoundToInt(Key(a) * 100f).CompareTo(Mathf.RoundToInt(Key(b) * 100f)) : 0;
                     if (c != 0) return c;
-                    c = Key(a).CompareTo(Key(b));                                         // 沿揮刀方向先後
+                    c = HasDirection(a).CompareTo(HasDirection(b));                   // 點塊在前
+                    if (c != 0) return c;
+                    c = Key(a).CompareTo(Key(b));
                     if (c != 0) return c;
                     c = ((int)b.noteLineLayer).CompareTo((int)a.noteLineLayer);           // 其餘: 上面的先, 左邊的先
                     return c != 0 ? c : a.lineIndex.CompareTo(b.lineIndex);

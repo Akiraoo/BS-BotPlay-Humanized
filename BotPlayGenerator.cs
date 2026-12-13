@@ -181,7 +181,7 @@ namespace BotPlay
                 frames.Add(new Frame
                 {
                     time = motion.t0 + i * motion.dt,
-                    fps = 90,
+                    fps = (int)Math.Round(MotionGenerator.Fps),
                     head = new BeatLeader.Models.Replay.Transform
                     {
                         position = BotPlayMath.ToBLVector(motion.headPos[i]),
@@ -210,10 +210,10 @@ namespace BotPlay
                 timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(),
                 playerID = "Bot Play",
                 playerName = string.IsNullOrWhiteSpace(ModelManager.Bot.name) ? "Bot Play" : ModelManager.Bot.name,
-                platform = "steam",
-                trackingSytem = "OpenVR",
-                hmd = "Oculus",
-                controller = "Touch",
+                platform = MotionGenerator.Platform,
+                trackingSytem = MotionGenerator.TrackingSystem,
+                hmd = MotionGenerator.Hmd,
+                controller = MotionGenerator.Controller,
                 hash = hash,
                 songName = level.songName ?? "Unknown",
                 mapper = level.allMappers != null && level.allMappers.Length > 0 ? level.allMappers[0] : "Unknown",

@@ -21,7 +21,9 @@ namespace BotPlay
     /// </summary>
     public static class MotionGenerator
     {
-        public const float Fps = 90f;
+        // 回放裡記的裝置: Steam Frame (SteamVR / OpenXR), 144 Hz. 字串照真人 Steam Frame 回放的寫法, BeatLeader 才會認成 Steam Frame
+        public static float Fps = 144f;
+        public const string Platform = "steam", TrackingSystem = "OpenXR", Hmd = "\"Valve\"\"Deckard MP\"", Controller = "frame_controller";
 
         /// <summary>譜面沒填 NJS (0) 時遊戲按難度給的預設值</summary>
         public static float DefaultNjs(string difficulty) =>

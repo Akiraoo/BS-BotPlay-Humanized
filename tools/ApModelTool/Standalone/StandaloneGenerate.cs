@@ -31,6 +31,7 @@ namespace BotPlay.Tools
             if (Array.IndexOf(a, "--no-head-tilt") >= 0) NoteSwingPlanner.HeadTilt = false;   // debug: 預揮穿頭時不歪揮動方向 (舊版)
             string cos = opt(a, "--cut-offset", null); if (cos != null) NoteSwingPlanner.CutOffsetScale = float.Parse(cos, System.Globalization.CultureInfo.InvariantCulture);   // 切點偏離中心的習慣保留比例 (0 = 正中心)
             if (Array.IndexOf(a, "--no-deflect") >= 0) BombAvoider.Deflect = false;   // debug: 炸彈一律用躲避姿勢 (舊版)
+            string fps = opt(a, "--fps", null); if (fps != null) MotionGenerator.Fps = float.Parse(fps, System.Globalization.CultureInfo.InvariantCulture);   // debug: 輸出幀率 (預設 144)
             string mtw = opt(a, "--max-twist", null); if (mtw != null) PoseCalculator.MaxTwistInWindow = float.Parse(mtw, System.Globalization.CultureInfo.InvariantCulture);   // debug: 0.6 秒內最多扭轉 (大數字 = 舊版)
             string hcs = opt(a, "--head-soft", null); if (hcs != null) MotionGenerator.HeadClearSoft = float.Parse(hcs, System.Globalization.CultureInfo.InvariantCulture);   // debug
             string ec = opt(a, "--eye-clear", null); if (ec != null) MotionGenerator.EyeClear = float.Parse(ec, System.Globalization.CultureInfo.InvariantCulture);   // debug
@@ -159,8 +160,8 @@ namespace BotPlay.Tools
             w.Write((byte)0);   // info
             // 模組版本號: BeatLeader 伺服器要求第二段 >= 3 (和 BotPlayGenerator 一致)
             Str(w, "0.10.666"); Str(w, "1.40.8"); Str(w, DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString());
-            Str(w, "Bot Play"); Str(w, "Bot Play"); Str(w, "steam");
-            Str(w, "OpenVR"); Str(w, "Oculus"); Str(w, "Touch");
+            Str(w, "Bot Play"); Str(w, "Bot Play"); Str(w, MotionGenerator.Platform);
+            Str(w, MotionGenerator.TrackingSystem); Str(w, MotionGenerator.Hmd); Str(w, MotionGenerator.Controller);
             Str(w, hash); Str(w, map.songName); Str(w, map.mapper); Str(w, difficulty);
             w.Write(score);
             Str(w, map.characteristic); Str(w, "DefaultEnvironment"); Str(w, noArrows ? "NA" : "");
@@ -171,7 +172,7 @@ namespace BotPlay.Tools
             w.Write((uint)m.count);
             for (int i = 0; i < m.count; i++)
             {
-                w.Write(m.t0 + i * m.dt); w.Write(90);
+                w.Write(m.t0 + i * m.dt); w.Write((int)Math.Round(1f / m.dt));
                 V(w, m.headPos[i]); Q(w, m.headRot[i]);
                 V(w, m.leftPos[i]); Q(w, m.leftRot[i]);
                 V(w, m.rightPos[i]); Q(w, m.rightRot[i]);
