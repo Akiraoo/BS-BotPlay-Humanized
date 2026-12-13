@@ -161,7 +161,8 @@ namespace BotPlay
         /// </summary>
         public static float[] HeadTiltAngles = { 20f, 30f, 40f };
         public static float HeadTiltPen = 0.04f;
-        public static float HeadTiltClean = 0.025f;   // 歪完要穿頭不超過這個才採用   // 劍身離頭心比 MotionGenerator.HeadClear 還近這麼多 (米) 才歪
+        public static float HeadTiltClean = 0.04f;    // 歪完要穿頭不超過這個才採用 (剩下的交給 MotionGenerator 躲頭輕輕推開)
+        public static float HeadTiltPenCost = 1500f;  // 選歪法時, 穿頭 1 cm 算多轉 15°   // 劍身離頭心比 MotionGenerator.HeadClear 還近這麼多 (米) 才歪
         public static bool HeadTilt = true;        // debug: false = 不歪 (舊版)
 
         public static List<NoteSwingData> PlanSwings(List<NoteData> notes, List<NoteData> bombs, Vector3 wristPos, bool isLeft, bool noArrows = false)
@@ -183,9 +184,12 @@ namespace BotPlay
                     var tilt = new float[n];
                     foreach (int i in cand) tilt[i] = sgn * ang;
                     PlanSwingsCore(notes, bombs, wristPos, isLeft, noArrows, tilt, out var p2, out var tr2, out _);
-                    // 只採用歪完就不穿頭的 (只穿淺一點的反而會多一次扭); 都不穿頭時挑預揮轉得最少的 (從同一側回來, 不從背後繞)
+                    // 只採用歪完幾乎不穿頭的 (只穿淺一點的反而會多一次扭); 其中挑 預揮轉的角度 + 穿頭代價 最小的 (從同一側回來, 不從背後繞)
                     foreach (int i in cand)
-                        if (p2[i] <= HeadTiltClean && tr2[i] < bestTravel[i]) { bestPen[i] = p2[i]; bestTravel[i] = tr2[i]; best[i] = tilt[i]; }
+                    {
+                        float cost = tr2[i] + HeadTiltPenCost * p2[i];
+                        if (p2[i] <= HeadTiltClean && cost < bestTravel[i]) { bestPen[i] = p2[i]; bestTravel[i] = cost; best[i] = tilt[i]; }
+                    }
                 }
             bool any = false;
             foreach (int i in cand) if (best[i] != 0f) { any = true; Plugin.Log?.Debug($"[HeadTilt] {(isLeft ? "L" : "R")} t={sorted[i].time:F2} 歪 {best[i]:F0}° 穿頭 {pen[i]:F2} -> {bestPen[i]:F2} m"); }
@@ -536,6 +540,11 @@ namespace BotPlay
 
         // ================= 切擊習慣 =================
         public static bool CutHabits = true;   // debug: false = 方塊時間命中、瞄準中心 (舊版)
+        /// <summary>
+        /// 切點偏離方塊中心的個人習慣要保留多少 (1 = 照模型, 0 = 瞄準正中心). 預設 0: 準度用生成器的極限, 不照個人習慣 (使用者 12/13 決定).
+        /// 抽樣照做, 讓其他隨機數 (深度等) 不變. ApModelTool generate --cut-offset 1 可以生成照習慣的版本
+        /// </summary>
+        public static float CutOffsetScale = 0f;
         public static float MinDepth = 0.8f, MinStackDepth = 1.4f;   // 切的時候方塊至少離多遠 (米): 單塊 / 一刀好幾塊
 
         /// <summary>
@@ -576,7 +585,7 @@ namespace BotPlay
                 int cd = noArrows ? 8 : Mathf.Clamp((int)notes[i0].cutDirection, 0, 8);
                 float[] table = cs.offset != null && h * 9 + cd < cs.offset.Length ? cs.offset[h * 9 + cd] : null;
                 if (table == null) table = cs.offsetAll?[h];
-                float off = cs.Sample(table, (float)rng.NextDouble());
+                float off = cs.Sample(table, (float)rng.NextDouble()) * CutOffsetScale;
                 for (int i = i0; i <= i1; i++)
                 {
                     hitT[i] = notes[i].time - lead;
