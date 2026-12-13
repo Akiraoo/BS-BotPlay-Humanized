@@ -62,6 +62,8 @@ namespace BotPlay
 
             // 炸彈飛行速度 = 這張譜的 NJS (米/歌曲秒); 揮刀時機要看得見方塊才行: 預揮最遠點不早於 (RT - 感知延遲)
             BombAvoider.BombSpeed = njs;
+            SwingTemplates.Pace = SwingTemplates.PaceByNjs ? SwingTemplates.PaceFor(njs) : 1f;   // 慢譜揮得慢, 快譜揮得快 (模型的揮刀節奏習慣)
+            Plugin.Log?.Info($"Swing pace x{SwingTemplates.Pace:F2} (NJS {njs})");
             NoteSwingPlanner.ReactionTime = rt;
 
             var leftSwings = NoteSwingPlanner.PlanSwings(leftNotes, bombs, BotPlayMath.LeftWristBase, true, noArrows);

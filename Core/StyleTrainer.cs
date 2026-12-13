@@ -12,7 +12,7 @@ namespace BotPlay.Core
     /// </summary>
     public static partial class ModelTrainer
     {
-        const int MinDots = 300, MinLean = 30, MinDuck = 15, MinBombs = 300, MinCuts = 2000, MinCutGroup = 150;
+        const int MinDots = 300, MinLean = 30, MinDuck = 15, MinBombs = 300, MinCuts = 2000, MinCutGroup = 150, MinPaceMaps = 12;
         const int MaxBombsPerReplay = 400;
 
         static string GameDirFrom(string replaysDir)
@@ -53,6 +53,38 @@ namespace BotPlay.Core
                 AddWalls(fr, map, yoff, headH);
                 AddBombs(fr, map, yoff);
                 AddCuts(rep, map, yoff);
+                AddPace(fr, rep, map);
+            }
+
+            // ---------------- 揮刀節奏 vs NJS ----------------
+            readonly List<(double njs, double logSpeed, int n)> pace = new List<(double, double, int)>();
+
+            void AddPace(Frames fr, BsorReplay rep, MapObjects map)
+            {
+                if (map.njs <= 0 || rep.HasSpeedModifier("FS", "SF", "SS")) return;
+                var t = fr.t; var peaks = new List<double>();
+                for (int h = 0; h < 2; h++)
+                {
+                    var f = fr.fwd[h];
+                    var hits = rep.notes.Where(n => n.type == 0 && n.Color == h && n.id / 10000 == 3).Select(n => (double)n.time).OrderBy(x => x).ToList();
+                    for (int j = 1; j < hits.Count; j++)
+                    {
+                        double g = hits[j] - hits[j - 1];
+                        if (g < 0.3 || g > 1.2) continue;
+                        int a = Array.BinarySearch(t, hits[j] - 0.12); if (a < 0) a = ~a;
+                        int b = Array.BinarySearch(t, hits[j] + 0.03); if (b < 0) b = ~b;
+                        if (a < 1 || b >= t.Length || b - a < 3) continue;
+                        var w = new List<double>();
+                        for (int i = a; i < b; i++)
+                        {
+                            double dt = t[i + 1] - t[i]; if (dt < 1e-4) continue;
+                            double c = Clamp(V3.Dot(f[i].Normalized(), f[i + 1].Normalized()), -1, 1);
+                            w.Add(Math.Acos(c) * Rad2Deg / dt);
+                        }
+                        if (w.Count >= 3) peaks.Add(Pct(w, 0.9));
+                    }
+                }
+                if (peaks.Count >= 20) pace.Add((map.njs, Math.Log(Pct(peaks, 0.5)), peaks.Count));
             }
 
             // ---------------- 切擊: 深度 / 切點偏移 ----------------
@@ -300,7 +332,19 @@ namespace BotPlay.Core
                                 $"切點偏移中位 左 {st.cuts.offsetAll[0][mid] * 100:F1} / 右 {st.cuts.offsetAll[1][mid] * 100:F1} cm");
                 }
                 else log?.Invoke($"切擊樣本 {cutCount} 刀, 不夠 ({MinCuts}), 用預設 (不加偏移)");
-                return st.dots == null && st.lean == null && st.duck == null && st.bombs == null && st.cuts == null ? null : st;
+
+                if (pace.Count >= MinPaceMaps && pace.Max(p => p.njs) - pace.Min(p => p.njs) >= 3)
+                {
+                    // 每張譜一票 (不然刀多的快譜主導斜率); 參考 NJS 用刀數加權, 和模板統計的母體一致
+                    double mx = pace.Average(p => p.njs), my = pace.Average(p => p.logSpeed);
+                    double sxy = pace.Sum(p => (p.njs - mx) * (p.logSpeed - my)), sxx = pace.Sum(p => (p.njs - mx) * (p.njs - mx));
+                    double slope = sxx > 1e-9 ? sxy / sxx : 0;
+                    double refNjs = pace.Sum(p => p.njs * p.n) / pace.Sum(p => (double)p.n);
+                    st.pace = new PaceStyle { maps = pace.Count, refNjs = (float)refNjs, perNjs = (float)Clamp(slope, -0.02, 0.06), speedAtRef = (float)Math.Exp(my + slope * (refNjs - mx)) };
+                    log?.Invoke($"揮刀節奏: {pace.Count} 張譜, NJS 每 +1 快 {(Math.Exp(st.pace.perNjs) - 1) * 100:F1}%, NJS {refNjs:F1} 時 {st.pace.speedAtRef:F0}°/s");
+                }
+                else log?.Invoke($"揮刀節奏樣本 {pace.Count} 張譜, 不夠 ({MinPaceMaps}) 或 NJS 範圍太窄, 用預設");
+                return st.dots == null && st.lean == null && st.duck == null && st.bombs == null && st.cuts == null && st.pace == null ? null : st;
             }
 
             static string Fmt(float[] a) => "[" + string.Join(", ", a.Select(x => x.ToString("0.##"))) + "]";

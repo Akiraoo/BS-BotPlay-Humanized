@@ -70,6 +70,9 @@ namespace BotPlay.Core
             float Mid(float[] t) => c?.q != null && t != null ? c.Sample(t, 0.5f) : 0f;
             L.Add("切擊: " + (c == null ? "沒有 (訓練器 v5 以前), 方塊時間切在正中心" :
                 $"{c.count} 刀 · 切的時候方塊離你 中位 左 {F(Mid(c.depth?[0]), "0.00")} / 右 {F(Mid(c.depth?[1]), "0.00")} m · 切點偏移 中位 左 {F(Mid(c.offsetAll?[0]) * 100, "0.0")} / 右 {F(Mid(c.offsetAll?[1]) * 100, "0.0")} cm"));
+            var pc = st?.pace;
+            L.Add("揮刀節奏: " + (pc == null ? "沒有 (舊模型), 用預設: NJS 每 +1 快 2.5%" :
+                $"{pc.maps} 張譜 · NJS 每 +1 快 {F(((float)System.Math.Exp(pc.perNjs) - 1f) * 100f, "0.0")}% · NJS {F(pc.refNjs, "0.0")} 時 {F(pc.speedAtRef, "0")}°/s"));
             return L;
         }
 

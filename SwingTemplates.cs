@@ -32,6 +32,24 @@ namespace BotPlay
 
         public const int DirDown = 0, DirUp = 1, DirSide = 2, DirAny = 3;
 
+        /// <summary>
+        /// 模板時間軸的倍率 (> 1 = 揮得快): 模板是所有譜混在一起統計的, 真人慢的 acc 譜揮得比快譜慢 (NJS 12 約 1490°/s, NJS 18 約 1730°/s).
+        /// 由 MotionGenerator 按譜面 NJS 和模型的 PaceStyle 設定
+        /// </summary>
+        public static float Pace = 1f;
+        public static float PaceFor(float njs)
+        {
+            var p = ModelManager.Require()?.style?.pace;
+            float refNjs = p != null && p.refNjs > 0f ? p.refNjs : DefaultPaceRefNjs;
+            float per = p != null ? p.perNjs : DefaultPacePerNjs;
+            return Mathf.Clamp(Mathf.Exp((per - PaceIntrinsic) * (njs - refNjs)), 0.8f, 1.2f);
+        }
+        // 舊模型沒有 pace 時的預設 (作者本人 49 份回放量的)
+        const float DefaultPaceRefNjs = 16f, DefaultPacePerNjs = 0.025f;
+        // 不縮放時生成器自己就有的斜率 (快譜間隔短, 模板本來就揮得快一點): 49 張譜量到 +1.1%/NJS, 只補差額
+        public static float PaceIntrinsic = 0.011f;
+        public static bool PaceByNjs = true;
+
         static Dictionary<int, List<Template>> _byKey;
         static BotPlayModel _builtFor;
         static float TauStart, TauStep;
@@ -90,6 +108,7 @@ namespace BotPlay
         /// <summary>τ 時刻的 (alpha, beta), 單位: 度. beta 以右手為準</summary>
         public static void Eval(int rel, int dir, float gap, float tau, out float alpha, out float beta)
         {
+            tau *= Pace;
             var list = Candidates(rel, dir);
             alpha = 0f; beta = 0f;
             if (list == null) return;

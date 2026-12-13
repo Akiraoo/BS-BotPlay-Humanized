@@ -176,6 +176,19 @@ namespace BotPlay.Core
         public DuckStyle duck;
         public BombStyle bombs;
         public CutStyle cuts;
+        public PaceStyle pace;
+    }
+
+    /// <summary>
+    /// 揮刀節奏和 NJS 的關係: 每張譜取 "命中前後劍的角速度" (間隔 0.3~1.2 s 的刀, 命中前 0.12 s ~ 後 0.03 s 的 P90) 的中位數,
+    /// log(速度) 對 NJS 做最小二乘. 慢的 acc 譜揮得比快譜慢, 模板是全部譜混在一起統計的, 生成時照 NJS 把模板時間軸縮放.
+    /// </summary>
+    public sealed class PaceStyle
+    {
+        public int maps;          // 用了幾張譜
+        public float refNjs;      // 模板資料 (所有刀) 的平均 NJS: 在這個 NJS 下模板原速
+        public float perNjs;      // d log(速度) / d NJS
+        public float speedAtRef;  // refNjs 時的角速度 (度/秒, 只供參考)
     }
 
     /// <summary>
