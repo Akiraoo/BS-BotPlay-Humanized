@@ -140,7 +140,8 @@ namespace BotPlay.Tools
                 string status = Get(j, "status")?.ToString();
                 string desc = Get(j, "description")?.ToString();
                 var score = Get(j, "score") as JObject;
-                bool good = resp.IsSuccessStatusCode && (status == "0" || string.Equals(status, "Uploaded", StringComparison.OrdinalIgnoreCase) || (status == null && score != null));
+                // ScoreUploadStatus: 1 = Uploaded (新紀錄, description "PB"), 2 = NonPB, 3 = Attempt, 4 = Error
+                bool good = resp.IsSuccessStatusCode && (status == "1" || string.Equals(status, "Uploaded", StringComparison.OrdinalIgnoreCase) || (status == null && score != null));
                 var sb = new StringBuilder(good ? "成功" : "未上榜");
                 if (!string.IsNullOrEmpty(desc)) sb.Append(": " + desc);
                 if (score != null)
@@ -153,6 +154,10 @@ namespace BotPlay.Tools
                     var pp = Get(score, "pp"); var rank = Get(score, "rank");
                     if (pp != null && (double)pp > 0) sb.Append($" {(double)pp:0.00}pp");
                     if (rank != null) sb.Append($" 名次 #{rank}");
+                    int bad = (int?)Get(score, "badCuts") ?? 0, miss = (int?)Get(score, "missedNotes") ?? 0, bomb = (int?)Get(score, "bombCuts") ?? 0, wall = (int?)Get(score, "wallsHit") ?? 0;
+                    if (bad + miss + bomb + wall > 0) sb.Append($" 失誤: 切錯 {bad} / 漏 {miss} / 炸彈 {bomb} / 撞牆 {wall}");
+                    var sid = Get(score, "id");
+                    if (sid != null) sb.Append($" | https://replay.beatleader.com/?scoreId={sid}");
                 }
                 return new Result { Uploaded = good, Message = sb.ToString() };
             }
