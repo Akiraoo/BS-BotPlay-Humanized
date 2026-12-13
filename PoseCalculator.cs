@@ -389,17 +389,26 @@ namespace BotPlay
             // 同樣的滾轉角會在幾個取樣內轉 180° (Light E+: 60 ms 轉半圈). 以前只抓一個取樣內 > 25° 的翻轉, 分散在幾個取樣的抓不到.
             // 改成逐幀搬運: 上一幀的姿態跟著指向的最小旋轉走, 再加上這一幀的扭轉變化量;
             // 和目標 (Compose) 的差距只慢慢補回, 越接近正後方補得越少 (那裡的目標本身不可信).
+            // 另外: 劍掃一大圈時 Compose 的基準本身會繞劍身轉一圈, 照著目標走劍就會實際自轉 400~500° (DEMON'S SHOT E+ 1:53).
+            // 真人任何 0.6 秒內繞劍身累積的扭轉 P99.99 約 200° (49 份回放), 所以這裡限制視窗內的累積量, 多的先不轉, 之後再從最短的方向補回
             var q = new Quaternion[ns];
+            var applied = new float[ns];   // 每一幀實際繞劍身轉了多少 (相對於指向的最小旋轉)
+            int win = Mathf.Max(1, Mathf.RoundToInt(TwistWindow / sdt));
+            float winSum = 0f;
             for (int i = 0; i < ns; i++)
             {
                 Quaternion target = HumanModel.Compose(fwd[i], total[i]);
                 if (i == 0) { q[i] = target; continue; }
-                Quaternion trans = Quaternion.AngleAxis(Mathf.DeltaAngle(total[i - 1], total[i]), fwd[i])
-                                 * Quaternion.FromToRotation(q[i - 1] * Vector3.forward, fwd[i]) * q[i - 1];   // 以上一幀實際的指向為準, 不累積誤差
-                float tw = TwistDeg(target, trans, fwd[i]);
+                Quaternion moved = Quaternion.FromToRotation(q[i - 1] * Vector3.forward, fwd[i]) * q[i - 1];   // 以上一幀實際的指向為準, 不累積誤差
+                float d = Mathf.DeltaAngle(total[i - 1], total[i]);
+                float tw = TwistDeg(target, Quaternion.AngleAxis(d, fwd[i]) * moved, fwd[i]);
                 float trust = BotPlayMath.SmoothStep((fwd[i].z + 0.95f) / 0.4f);   // 指向正後方 (z = -1) → 0, z > -0.55 → 1
                 float c = RollCatchUp * sdt * trust;
-                q[i] = (Quaternion.AngleAxis(Mathf.Clamp(tw, -c, c), fwd[i]) * trans).normalized;
+                float p = d + Mathf.Clamp(tw, -c, c);
+                if (i - win >= 1) winSum -= applied[i - win];
+                p = Mathf.Clamp(p, -MaxTwistInWindow - winSum, MaxTwistInWindow - winSum);
+                applied[i] = p; winSum += p;
+                q[i] = (Quaternion.AngleAxis(p, fwd[i]) * moved).normalized;
             }
             q = SmoothQuat(q, RotSmoothSigma / sdt);
 
@@ -439,7 +448,9 @@ namespace BotPlay
             }
         }
 
-        const float RollCatchUp = 600f;          // 逐幀搬運的扭轉和目標有差距時, 每秒最多補回多少度
+        const float RollCatchUp = 600f;
+        public static float TwistWindow = 0.6f;          // 秒
+        public static float MaxTwistInWindow = 220f;     // 這段時間內繞劍身最多累積轉幾度 (真人 P99.99 ≈ 200°)          // 逐幀搬運的扭轉和目標有差距時, 每秒最多補回多少度
         public static float RollOffsetSmoothSigma = 0.035f;   // 反手扭轉偏移的時間平滑 (秒), 去掉訓練資料裡的抵消尖峰
 
         // a 相對 b (兩者指向都是 f) 多轉了多少度 (繞 f)
