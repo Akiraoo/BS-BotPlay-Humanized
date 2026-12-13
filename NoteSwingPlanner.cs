@@ -119,6 +119,25 @@ namespace BotPlay
 
             // 點塊(無箭頭)的方向不再只看上一刀, 而是對整串音符做全域性規劃 (見 PlanDotDirections)
             Vector3[] dotDir = noArrows ? null : PlanDotDirections(notes, isLeft, bombs, wristPos);
+            if (dotDir != null)
+            {
+                // 同時的點塊組: 沿選好的揮刀方向排先後 (SortStacks 排的時候還不知道方向)
+                for (int i = 0; i < n;)
+                {
+                    int e = i;
+                    while (e + 1 < n && Mathf.Abs(notes[e + 1].time - notes[i].time) < 1e-4f) e++;
+                    if (e > i && DotStackLine(notes, i, out _))
+                    {
+                        Vector3 d = dotDir[i];
+                        var idx = new List<int>(); for (int k = i; k <= e; k++) idx.Add(k);
+                        idx.Sort((a, b) => Vector3.Dot(BotPlayMath.GetNotePos(notes[a]), d).CompareTo(Vector3.Dot(BotPlayMath.GetNotePos(notes[b]), d)));
+                        var ns2 = new List<NoteData>(); var ds2 = new List<Vector3>();
+                        foreach (int k in idx) { ns2.Add(notes[k]); ds2.Add(dotDir[k]); }
+                        for (int k = 0; k < ns2.Count; k++) { notes[i + k] = ns2[k]; dotDir[i + k] = ds2[k]; }
+                    }
+                    i = e + 1;
+                }
+            }
             for (int i = 0; i < n; i++)
             {
                 var note = notes[i];
@@ -873,7 +892,18 @@ namespace BotPlay
             {
                 cand[i] = new List<Vector3>(); prior[i] = new List<float>();
                 if (HasDirection(notes[i])) { cand[i].Add(CutDir(notes[i])); prior[i].Add(0f); continue; }
-                if (DotFlow)
+                if (DotStackLine(notes, i, out Vector3 line))
+                {
+                    // 同時好幾顆點塊 (橫排 / 直排 / 斜排): 真人沿連線一刀貫穿每顆的中心. 豎著切橫排兩顆只會切到一顆的中心,
+                    // 另一顆偏 0.4~0.6 m, 準度分 0 (Replay E+ 0:14). 往哪一頭揮交給後面的全域規劃 (前後刀順不順)
+                    foreach (var v in new[] { line, -line })
+                    {
+                        cand[i].Add(v);
+                        int layer = Mathf.Clamp(Mathf.RoundToInt(BotPlayMath.NoteGrid(notes[i]).y), 0, 2);
+                        prior[i].Add(DotLayerPenalty(layer, v.y));
+                    }
+                }
+                else if (DotFlow)
                 {
                     // 點塊不必正上正下: 照真人的習慣順著手的移動斜著切 (DotFlowAngle)
                     float m = isLeft ? -1f : 1f;
@@ -887,6 +917,8 @@ namespace BotPlay
                     cand[i].Add(new Vector3(Mathf.Sin(upTilt), Mathf.Cos(upTilt), 0f)); prior[i].Add(i == 0 ? 0.2f : 0f);
                 }
                 float dg = 0.7071f;
+                if (cand[i].Count == 2 && !DotStackLine(notes, i, out _))
+                {
                 foreach (var v in new[] { Vector3.left, Vector3.right })
                 { cand[i].Add(v); prior[i].Add(0.35f); }
                 foreach (var v in new[] { new Vector3(-dg, dg, 0f), new Vector3(dg, dg, 0f), new Vector3(-dg, -dg, 0f), new Vector3(dg, -dg, 0f) })
@@ -898,6 +930,7 @@ namespace BotPlay
                     int layer = Mathf.Clamp(Mathf.RoundToInt(BotPlayMath.NoteGrid(notes[i]).y), 0, 2);
                     for (int k = 0; k < cand[i].Count; k++)
                         prior[i][k] += DotLayerPenalty(layer, cand[i][k].y);
+                }
                 }
 
                 if (bombs != null && bombs.Count > 0)
@@ -949,6 +982,31 @@ namespace BotPlay
                 cur = back[i][cur];
             }
             return res;
+        }
+
+        /// <summary>notes[i] 是不是 "同一時刻好幾顆點塊 (沒有箭頭塊)" 的一員; 是的話 line = 這組的連線方向 (2D, 單位向量, 正負號任意)</summary>
+        static bool DotStackLine(List<NoteData> notes, int i, out Vector3 line)
+        {
+            line = Vector3.zero;
+            if (HasDirection(notes[i])) return false;
+            int s = i, e = i;
+            while (s > 0 && Mathf.Abs(notes[s - 1].time - notes[i].time) < 1e-4f) s--;
+            while (e + 1 < notes.Count && Mathf.Abs(notes[e + 1].time - notes[i].time) < 1e-4f) e++;
+            if (e == s) return false;
+            Vector3 lo = Vector3.zero, hi = Vector3.zero; float best = -1f;
+            for (int a = s; a <= e; a++)
+            {
+                if (HasDirection(notes[a])) return false;
+                for (int b = a + 1; b <= e; b++)
+                {
+                    Vector3 d = BotPlayMath.GetNotePos(notes[b]) - BotPlayMath.GetNotePos(notes[a]); d.z = 0f;
+                    if (d.sqrMagnitude > best) { best = d.sqrMagnitude; lo = BotPlayMath.GetNotePos(notes[a]); hi = BotPlayMath.GetNotePos(notes[b]); }
+                }
+            }
+            Vector3 l = hi - lo; l.z = 0f;
+            if (l.sqrMagnitude < 0.01f) return false;
+            line = l.normalized;
+            return true;
         }
 
         public static float TransitionCost(NoteData prev, NoteData note, Vector3 a, Vector3 b, float g)
