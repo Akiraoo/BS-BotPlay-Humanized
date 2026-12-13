@@ -39,6 +39,7 @@ namespace BotPlay.Tools
         readonly ComboBox _model = new ComboBox { Width = 290, DropDownStyle = ComboBoxStyle.DropDownList };
         readonly CheckBox _left = new CheckBox { Text = "左手模式 (左右手對調)", AutoSize = true };
         readonly CheckBox _na = new CheckBox { Text = "無箭頭 (No Arrows)", AutoSize = true };
+        readonly ComboBox _nf = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
         readonly TextBox _outDir = new TextBox { Width = 250 };
         readonly Button _outBrowse = new Button { Text = "…", Width = 32 };
         readonly Button _go = new Button { Text = "生成", AutoSize = true, Font = new Font("Microsoft JhengHei UI", 11f, FontStyle.Bold), Padding = new Padding(16, 2, 16, 2) };
@@ -78,6 +79,9 @@ namespace BotPlay.Tools
             opts.Controls.Add(Caption("選項:"));
             opts.Controls.Add(_left);
             opts.Controls.Add(_na);
+            _nf.Items.AddRange(new object[] { "No Fail: 自動 (整人譜才開)", "No Fail: 開", "No Fail: 關" });
+            _nf.SelectedIndex = 0;
+            opts.Controls.Add(_nf);
             opts.Controls.Add(Caption("存到 (預設是遊戲的回放資料夾):"));
             var outRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
             outRow.Controls.Add(_outDir); outRow.Controls.Add(_outBrowse);
@@ -305,6 +309,7 @@ namespace BotPlay.Tools
                 return p.Length == 2 ? (mode: p[0], diff: p[1]) : (mode: "Standard", diff: s);
             }).ToList();
             bool left = _left.Checked, na = _na.Checked;
+            string nf = _nf.SelectedIndex == 1 ? "on" : _nf.SelectedIndex == 2 ? "off" : "auto";
 
             SetBusy(true);
             int ok = 0;
@@ -320,6 +325,7 @@ namespace BotPlay.Tools
                     var args = new List<string> { "generate", map.Folder, diff, model.Path, file, "--game", game, "--mode", mode };
                     if (left) args.Add("--left");
                     if (na) args.Add("--na");
+                    args.Add("--nf"); args.Add(nf);
                     Log($"生成 {map.Song} [{(mode == "Standard" ? "" : mode + " ")}{diff}] 模型 {model.Name} …");
                     int rc;
                     try { rc = await Task.Run(() => StandaloneGenerate.Run(args.ToArray(), Opt)); }

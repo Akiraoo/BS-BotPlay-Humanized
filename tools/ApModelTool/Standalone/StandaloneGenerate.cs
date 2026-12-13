@@ -128,13 +128,23 @@ namespace BotPlay.Tools
                 maxScore += max * mult;
             }
 
+            // No Fail: 伺服器會照揮刀重算, 本機算不出的失誤在極密的段落會連續出現, 血條歸零就變成失敗紀錄 (不上主頁、Discord 沒預覽圖).
+            // auto: 最密的 1 秒超過 NoFailAutoNps 顆方塊就開 (♿Nuclear Star 那種整人譜). 開了分數 x0.5
+            float peak = PeakNotesPerSecond(allNotes);
+            string nfOpt = (opt(a, "--nf", "auto") ?? "auto").ToLowerInvariant();
+            float nfAt = NoFailAutoNps; string nfa = opt(a, "--nf-auto-nps", null); if (nfa != null) nfAt = float.Parse(nfa, System.Globalization.CultureInfo.InvariantCulture);
+            bool noFail = nfOpt == "on" || (nfOpt == "auto" && peak > nfAt);
+            int modScore = noFail ? score / 2 : score;
+            var mods = new List<string>(); if (noFail) mods.Add("NF"); if (noArrows) mods.Add("NA");
+
             using (var fs = File.Create(outPath))
             using (var w = new BinaryWriter(fs))
-                WriteBsor(w, map, hash, difficulty, leftHanded, noArrows, score, allNotes, motion, cuts);
+                WriteBsor(w, map, hash, difficulty, leftHanded, noArrows, string.Join(",", mods), modScore, allNotes, motion, cuts);
 
             Console.WriteLine($"{map.songName} [{difficulty}] v{map.formatVersion}  BPM {map.bpm}  NJS {map.njs}  offset {map.offset}  RT {rt * 1000f:F0} ms  JD {jd:F2}");
             Console.WriteLine($"方塊 {allNotes.Count}  炸彈 {bombs.Count}  牆 {map.obstacles.Count}  幀 {motion.count}  模型 {ModelManager.CurrentId}  身高 {BotPlayMath.PlayerHeight:F2}  ({sw.ElapsedMilliseconds} ms)");
             Console.WriteLine($"分數 {score} / {maxScore} ({100.0 * score / Math.Max(1, maxScore):F2}%)");
+            Console.WriteLine($"最密 1 秒 {peak:F0} 顆" + (noFail ? $"  -> 開 No Fail{(nfOpt == "auto" ? $" (自動: 超過 {nfAt:F0} 顆)" : "")}, 分數 x0.5 = {modScore}" : ""));
             Console.WriteLine($"已寫入 {outPath}");
             return 0;
         }
@@ -160,7 +170,18 @@ namespace BotPlay.Tools
         static void V(BinaryWriter w, Vector3 v) { w.Write(v.x); w.Write(v.y); w.Write(v.z); }
         static void Q(BinaryWriter w, Quaternion q) { w.Write(q.x); w.Write(q.y); w.Write(q.z); w.Write(q.w); }
 
-        static void WriteBsor(BinaryWriter w, LoadedMap map, string hash, string difficulty, bool leftHanded, bool noArrows,
+        /// <summary>自動開 No Fail 的門檻: 譜面最密的 1 秒超過這麼多顆方塊</summary>
+        public static float NoFailAutoNps = 100f;   // 43C003 E+ 最密 66 顆: 沒開也打完 (82 次失誤); ♿Nuclear Star Easy 324 顆: 226 秒血條歸零
+
+        static float PeakNotesPerSecond(List<NoteData> notes)
+        {
+            var t = notes.Select(n => n.time).OrderBy(x => x).ToList();
+            int best = 0;
+            for (int i = 0, j = 0; i < t.Count; i++) { while (t[i] - t[j] >= 1f) j++; best = Math.Max(best, i - j + 1); }
+            return best;
+        }
+
+        static void WriteBsor(BinaryWriter w, LoadedMap map, string hash, string difficulty, bool leftHanded, bool noArrows, string modifiers,
                               int score, List<NoteData> notes, MotionFrames m, Dictionary<NoteData, CutScorer.Cut> cuts)
         {
             w.Write(0x442d3d69);
@@ -173,7 +194,7 @@ namespace BotPlay.Tools
             Str(w, MotionGenerator.TrackingSystem); Str(w, MotionGenerator.Hmd); Str(w, MotionGenerator.Controller);
             Str(w, hash); Str(w, map.songName); Str(w, map.mapper); Str(w, difficulty);
             w.Write(score);
-            Str(w, map.characteristic); Str(w, "DefaultEnvironment"); Str(w, noArrows ? "NA" : "");
+            Str(w, map.characteristic); Str(w, "DefaultEnvironment"); Str(w, modifiers);
             w.Write(0f); w.Write(leftHanded); w.Write(BotPlayMath.PlayerHeight);
             w.Write(0f); w.Write(0f); w.Write(0f);
 
