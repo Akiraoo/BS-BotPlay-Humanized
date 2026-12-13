@@ -38,6 +38,10 @@ namespace BotPlay.Tools
             string ny = opt(a, "--note-y", null); if (ny != null) BotPlayMath.NoteYAdjust = float.Parse(ny, System.Globalization.CultureInfo.InvariantCulture);   // debug: 0 = 舊版
             if (a.Contains("--no-contact-lead")) PoseCalculator.ContactLead = false;   // debug: 對準方塊中心通過的時刻 (舊版)
             if (a.Contains("--old-scorer")) CutScorer.GameStylePlane = false;   // debug: 本機計分用命中瞬間的切面 (舊版)
+            if (a.Contains("--no-sway")) MotionGenerator.UseSway = false;       // debug: 不用模型學到的頭部晃動 (用內建的小晃動)
+            if (a.Contains("--no-jitter")) MotionGenerator.UseJitter = false;   // debug: 不加手部細小抖動
+            { var jh = opt(a, "--jitter-hit", null); if (jh != null) { var p = jh.Split(','); MotionGenerator.JitterHitClear = float.Parse(p[0], System.Globalization.CultureInfo.InvariantCulture); MotionGenerator.JitterHitFade = float.Parse(p[1], System.Globalization.CultureInfo.InvariantCulture); } }   // debug: 命中前後不抖的範圍 (秒)
+            { var jg = opt(a, "--jitter-gain", null); if (jg != null) MotionGenerator.JitterRotGain = float.Parse(jg, System.Globalization.CultureInfo.InvariantCulture); }   // debug: 轉動抖動校正倍率
             if (a.Contains("--no-plane-hold")) PoseCalculator.PlaneHold = false;   // debug: 命中前後不壓平刀路 (舊版)
             if (a.Contains("--no-amp-floor")) NoteSwingPlanner.AmpFloor = false;   // debug: 快速來回揮不放大幅度 (舊版)
             if (a.Contains("--no-pace")) SwingTemplates.PaceByNjs = false;   // debug: 不按 NJS 調整揮刀節奏 (舊版)

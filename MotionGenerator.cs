@@ -91,6 +91,10 @@ namespace BotPlay
             float headRoll = headTarget0.roll, headRollVel = 0f;
             const float headSmooth = 0.07f;
             var bodyArr = new Vector3[totalFrames];
+            var sway = UseSway ? ModelManager.Current?.style?.sway : null;
+            if (sway?.kernel == null || sway.residual == null || sway.bands == null) sway = null;
+            var basePitch = sway != null ? new float[totalFrames] : null;
+            var baseRoll = sway != null ? new float[totalFrames] : null;
             for (int i = 0; i < totalFrames; i++)
             {
                 float t = startTime + i * dt;
@@ -98,9 +102,17 @@ namespace BotPlay
                 headPos = Vector3.SmoothDamp(headPos, ht.position, ref headPosVel, headSmooth, float.PositiveInfinity, dt);
                 headPitch = Mathf.SmoothDamp(headPitch, ht.pitch, ref headPitchVel, headSmooth, float.PositiveInfinity, dt);
                 headRoll = Mathf.SmoothDamp(headRoll, ht.roll, ref headRollVel, headSmooth, float.PositiveInfinity, dt);
-                var head = PoseCalculator.ApplyHeadIdle(t, headPos, headPitch, headRoll);
-                m.headPos[i] = head.position;
-                m.headRot[i] = head.rotation;
+                if (sway != null)
+                {
+                    // 模型有學到的晃動: 先記下躲牆 / 蹲牆的基本姿態, 手生成完再疊加 (頭會跟著手晃)
+                    m.headPos[i] = headPos; basePitch[i] = headPitch; baseRoll[i] = headRoll;
+                }
+                else
+                {
+                    var head = PoseCalculator.ApplyHeadIdle(t, headPos, headPitch, headRoll);
+                    m.headPos[i] = head.position;
+                    m.headRot[i] = head.rotation;
+                }
                 // 身體平移 = 頭相對基準位置的偏移 (躲牆往旁邊靠/蹲下時, 肩膀和手也一起移動, 只是幅度小一點)
                 var off = headPos - HumanModel.HeadBase;
                 bodyArr[i] = new Vector3(off.x * PoseCalculator.BodyFollowX, off.y * PoseCalculator.BodyFollowY, off.z * PoseCalculator.BodyFollowX);
@@ -119,6 +131,9 @@ namespace BotPlay
             // 手: 整條軌道一次生成 (要做時間上的平滑, 不能逐幀獨立算)
             PoseCalculator.BuildHandTrack(startTime, dt, totalFrames, leftSwings, bombs, true, leftCtx, m.leftPos, m.leftRot);
             PoseCalculator.BuildHandTrack(startTime, dt, totalFrames, rightSwings, bombs, false, rightCtx, m.rightPos, m.rightRot);
+
+            int noiseSeed = unchecked(allNotes.Count * 7919 + (int)(endTime * 1000f));
+            if (sway != null) ApplySway(m, sway, basePitch, baseRoll, new System.Random(noiseSeed));
 
             // 炸彈: 劍身離炸彈太近時以手腕為軸推開 (規劃時已經躲過, 這裡處理最後的手臂動作 / 晃動造成的誤差)
             (float t, Vector3 p)[] bl = null; float[] bt = null;
@@ -163,7 +178,106 @@ namespace BotPlay
                 m.leftPos[i] = m.leftPos[i] + (m.leftRot[i] * pommelOffset);
                 m.rightPos[i] = m.rightPos[i] + (m.rightRot[i] * pommelOffset);
             }
+
+            var jit = UseJitter ? ModelManager.Current?.style?.jitter : null;
+            if (jit?.posSpeed?.Length >= 2 && jit.posRms?.Length >= 2 && jit.rotSpeed?.Length >= 2 && jit.rotRms?.Length >= 6)
+            {
+                var rng = new System.Random(noiseSeed + 1);
+                ApplyJitter(m.leftPos, m.leftRot, leftCtx.hitTimes, jit, 0, m.t0, dt, rng);
+                ApplyJitter(m.rightPos, m.rightRot, rightCtx.hitTimes, jit, 1, m.t0, dt, rng);
+            }
             return m;
+        }
+
+        // ================= 學到的頭部晃動 / 手部抖動 =================
+        public static bool UseSway = true, UseJitter = true;
+        public static float JitterHitClear = 0.006f, JitterHitFade = 0.020f;
+        public static float JitterRotGain = 1.6f;   // 轉動抖動的校正: 命中前後淡出 + 速度平滑削掉峰值, 照表加出來用訓練器的方法量只剩約 60%   // 命中前後這麼久 (秒) 內不抖, 再用這麼久淡入
+
+        /// <summary>
+        /// 頭 = 躲牆的基本姿態 + kernel·(手柄位置的帶通) + 各頻段的隨機晃動. 和訓練器 (MotionNoiseTrainer) 同樣的濾波器和座標
+        /// </summary>
+        static void ApplySway(MotionFrames m, Core.SwayStyle sw, float[] basePitch, float[] baseRoll, System.Random rng)
+        {
+            int n = m.count; double fs = 1.0 / m.dt;
+            var pommel = new Vector3(0f, 0f, HumanModel.PommelOffset);
+            var hb = new double[6][];
+            for (int c = 0; c < 6; c++)
+            {
+                var x = new double[n];
+                for (int i = 0; i < n; i++)
+                {
+                    var p = c < 3 ? m.leftPos[i] + m.leftRot[i] * pommel : m.rightPos[i] + m.rightRot[i] * pommel;
+                    x[i] = 1000.0 * (c % 3 == 0 ? p.x : c % 3 == 1 ? p.y : p.z);
+                }
+                hb[c] = Core.SignalFilter.BandPass(x, sw.bandLo, sw.bandHi, fs);
+            }
+            int nl = 2 * sw.lagCount + 1, nf = 6 * nl;
+            int nb = sw.bands.Length - 1;
+            var add = new double[6][];
+            for (int o = 0; o < 6; o++)
+            {
+                var y = new double[n];
+                for (int c = 0; c < 6; c++)
+                    for (int l = 0; l < nl; l++)
+                    {
+                        double w = sw.kernel[o * nf + c * nl + l];
+                        if (w == 0) continue;
+                        double lagT = (l - sw.lagCount) * sw.lagStep;
+                        var src = hb[c];
+                        for (int i = 0; i < n; i++)
+                        {
+                            double u = i - lagT * fs;   // 手(t - lag)
+                            int i0 = (int)Math.Floor(u); double f = u - i0;
+                            double v = i0 < 0 ? src[0] : i0 >= n - 1 ? src[n - 1] : src[i0] + (src[i0 + 1] - src[i0]) * f;
+                            y[i] += w * v;
+                        }
+                    }
+                for (int b = 0; b < nb; b++)
+                {
+                    double amp = sw.residual[o * nb + b];
+                    if (amp <= 0 || sw.bands[b] >= 0.45 * fs) continue;
+                    var nz = Core.SignalFilter.BandNoise(n, sw.bands[b], sw.bands[b + 1], fs, rng);
+                    for (int i = 0; i < n; i++) y[i] += amp * nz[i];
+                }
+                add[o] = y;
+            }
+            for (int i = 0; i < n; i++)
+            {
+                m.headPos[i] += new Vector3((float)add[0][i], (float)add[1][i], (float)add[2][i]) * 0.001f;
+                m.headRot[i] = Quaternion.Euler(basePitch[i] + (float)add[4][i], (float)add[3][i], baseRoll[i] + (float)add[5][i]);
+            }
+        }
+
+        /// <summary>手柄的細小抖動: 每個軸的均方根照模型的速度查表 (位置 mm vs m/s, 旋轉 度 vs 度/秒); 命中前後淡出</summary>
+        static void ApplyJitter(Vector3[] pos, Quaternion[] rot, float[] hits, Core.JitterStyle jt, int h, float t0, float dt, System.Random rng)
+        {
+            int n = pos.Length; double fs = 1.0 / dt;
+            var sp = new double[n]; var aw = new double[n];
+            for (int i = 1; i < n; i++)
+            {
+                sp[i] = (pos[i] - pos[i - 1]).magnitude * fs;
+                aw[i] = Quaternion.Angle(rot[i - 1], rot[i]) * fs;
+            }
+            if (n > 1) { sp[0] = sp[1]; aw[0] = aw[1]; }
+            sp = Core.SignalFilter.LowPass(sp, 3, fs); aw = Core.SignalFilter.LowPass(aw, 3, fs);
+            var np = new double[3][]; var nr = new double[3][];
+            for (int a = 0; a < 3; a++) { np[a] = Core.SignalFilter.BandNoise(n, jt.lo, jt.hi, fs, rng); nr[a] = Core.SignalFilter.BandNoise(n, jt.lo, jt.hi, fs, rng); }
+            int hc = 0;
+            for (int i = 0; i < n; i++)
+            {
+                float t = t0 + i * dt;
+                while (hc + 1 < hits.Length && hits[hc + 1] <= t) hc++;
+                float d = float.MaxValue;
+                if (hits.Length > 0) { d = Math.Abs(hits[hc] - t); if (hc + 1 < hits.Length) d = Math.Min(d, Math.Abs(hits[hc + 1] - t)); }
+                float w = Mathf.Clamp01((d - JitterHitClear) / JitterHitFade); w = w * w * (3f - 2f * w);
+                if (w <= 0f) continue;
+                double ap = Core.JitterStyle.Lookup(jt.posSpeed[h], jt.posRms[h], (float)sp[i]) * 0.001 * w;
+                pos[i] += new Vector3((float)(np[0][i] * ap), (float)(np[1][i] * ap), (float)(np[2][i] * ap));
+                var e = new float[3];
+                for (int a = 0; a < 3; a++) e[a] = (float)(nr[a][i] * Core.JitterStyle.Lookup(jt.rotSpeed[h], jt.rotRms[h * 3 + a], (float)aw[i]) * JitterRotGain * w);
+                rot[i] = rot[i] * Quaternion.Euler(e[0], e[1], e[2]);
+            }
         }
 
         public static float BombClear = 0.26f;       // 劍身離炸彈中心至少這麼遠 (炸彈 0.18 + 劍 0.02 = 0.20 算撞到)

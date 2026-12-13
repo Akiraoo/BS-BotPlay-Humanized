@@ -73,6 +73,12 @@ namespace BotPlay.Core
             var pc = st?.pace;
             L.Add("揮刀節奏: " + (pc == null ? "沒有 (舊模型), 用預設: NJS 每 +1 快 2.5%" :
                 $"{pc.maps} 張譜 · NJS 每 +1 快 {F(((float)System.Math.Exp(pc.perNjs) - 1f) * 100f, "0.0")}% · NJS {F(pc.refNjs, "0.0")} 時 {F(pc.speedAtRef, "0")}°/s"));
+            var sw = st?.sway;
+            L.Add("頭部晃動: " + (sw?.explained == null || sw.explained.Length < 6 ? "沒有 (訓練器 v6 以前), 用內建的小幅度晃動" :
+                $"{sw.replays} 份 · 跟著揮刀的比例 左右 {F(sw.explained[0] * 100, "0")}% / 上下 {F(sw.explained[1] * 100, "0")}% / 前後 {F(sw.explained[2] * 100, "0")}% / 轉頭 {F(sw.explained[3] * 100, "0")}%"));
+            var jt = st?.jitter;
+            L.Add("手部抖動: " + (jt?.posSpeed == null || jt.rotSpeed == null || jt.posSpeed.Length < 2 || jt.rotRms == null || jt.rotRms.Length < 6 ? "沒有 (訓練器 v6 以前), 不加" :
+                $"{jt.replays} 份 · 1 m/s 時抖 {F((JitterStyle.Lookup(jt.posSpeed[0], jt.posRms[0], 1f) + JitterStyle.Lookup(jt.posSpeed[1], jt.posRms[1], 1f)) / 2, "0.00")} mm · 1000°/s 時轉 {F((JitterStyle.Lookup(jt.rotSpeed[0], jt.rotRms[0], 1000f) + JitterStyle.Lookup(jt.rotSpeed[1], jt.rotRms[3], 1000f)) / 2, "0.00")}°"));
             return L;
         }
 

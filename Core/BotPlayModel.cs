@@ -177,6 +177,50 @@ namespace BotPlay.Core
         public BombStyle bombs;
         public CutStyle cuts;
         public PaceStyle pace;
+        public SwayStyle sway;       // 頭跟著揮刀晃 + 自己的小晃動 (訓練器 v6)
+        public JitterStyle jitter;   // 手的細小抖動 (訓練器 v6)
+    }
+
+    /// <summary>
+    /// 頭部晃動. 頭的 6 個量 (x y z 毫米, 偏航 俯仰 側傾 度) =
+    ///   kernel · (兩隻手的位置, 帶通 bandLo~bandHi Hz, 時間差 -lagCount..lagCount 個 lagStep)  ← 揮刀時身體跟著動
+    ///   + 每個頻段各自的隨機晃動 (residual, 上面那項解釋不了的部分, 穩健標準差)
+    /// 座標: 手和頭都用房間座標 (前 = +z), 手是回放記錄的手柄位置.
+    /// </summary>
+    public sealed class SwayStyle
+    {
+        public int replays;
+        public float bandLo = 0.3f, bandHi = 8f;
+        public float lagStep = 1f / 30f;
+        public int lagCount = 6;
+        public float[] kernel;        // [輸出 6][手 6 (左 xyz, 右 xyz)][時差 2*lagCount+1], 時差 j 用 手(t - j*lagStep)
+        public float[] bands;         // 隨機晃動的頻段邊界 (Hz), 長度 = 頻段數 + 1
+        public float[] residual;      // [輸出 6][頻段]
+        public float[] explained;     // [輸出 6] 帶通範圍內 kernel 解釋了多少 (R², 只供參考)
+    }
+
+    /// <summary>
+    /// 手的細小抖動 (lo~hi Hz): 每個軸的均方根隨速度變化, 用查表 (速度遞增, 中間線性內插, 兩端取端點).
+    /// 位置: 毫米, 速度 = 手柄速度 (米/秒). 旋轉: 度 (繞手柄自己的 x y z 軸), 速度 = 角速度 (度/秒).
+    /// </summary>
+    public sealed class JitterStyle
+    {
+        public int replays;
+        public float lo = 15f, hi = 40f;
+        public float[][] posSpeed, posRms;   // [手][表]
+        public float[][] rotSpeed;           // [手][表]
+        public float[][] rotRms;             // [手 * 3 + 軸][表]
+
+        public static float Lookup(float[] xs, float[] ys, float x)
+        {
+            if (xs == null || ys == null || xs.Length == 0) return 0f;
+            if (x <= xs[0]) return ys[0];
+            int n = xs.Length;
+            if (x >= xs[n - 1]) return ys[n - 1];
+            int i = 1; while (i < n - 1 && xs[i] < x) i++;
+            float u = xs[i] > xs[i - 1] ? (x - xs[i - 1]) / (xs[i] - xs[i - 1]) : 0f;
+            return ys[i - 1] + (ys[i] - ys[i - 1]) * u;
+        }
     }
 
     /// <summary>

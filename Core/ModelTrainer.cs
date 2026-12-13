@@ -36,10 +36,11 @@ namespace BotPlay.Core
         ///   v3  手臂位置模板, 揮刀模板改成對齊峰值
         ///   v4  個人習慣 style (點塊角度, 側閃, 下蹲, 炸彈間距); 不再用惡搞譜訓練
         ///   v5  切擊習慣 style.cuts (切的時候方塊的深度 = 提早多少切, 切面偏離方塊中心多少); 生成的分數改成照軌跡算
+        ///   v6  頭部晃動 style.sway (跟著揮刀晃 + 自己的小晃動), 手部細小抖動 style.jitter
         /// 舊模型 meta.trainer 是 "AutoPlay-trainer/1" (改名前, 對應 v1~v4 都有可能, 看有沒有 style / arm 區塊).
         /// </summary>
-        public const int TrainerRevision = 5;
-        public const string TrainerVersion = "BotPlay-trainer v5";
+        public const int TrainerRevision = 6;
+        public const string TrainerVersion = "BotPlay-trainer v6";
 
         // ---- 和 Python 版一致的常量 ----
         const double MergeGap = 0.06;                                    // 0.06s 內的切塊算同一刀
@@ -68,6 +69,7 @@ namespace BotPlay.Core
             var rows = new List<Row>();
             var used = new List<string>();
             var style = new StyleAcc(o.gameDir ?? GameDirFrom(o.selection?.replaysDir));
+            var motion = new MotionNoiseAcc();
             var npsList = new List<double>();
             var headList = new List<double>();
             int done = 0;
@@ -83,6 +85,7 @@ namespace BotPlay.Core
                 if (fr == null) continue;
                 AccumulateHands(fr, rep, hand);
                 try { style.Add(fr, rep); } catch (Exception ex) { P($"   個人習慣統計失敗: {ex.Message}"); }
+                try { motion.Add(fr, rep); } catch (Exception ex) { P($"   晃動統計失敗: {ex.Message}"); }
                 CollectSwings(fr, rep, rows);
                 used.Add(f);
                 npsList.Add(nps);
@@ -100,6 +103,7 @@ namespace BotPlay.Core
             P($"挥刀样本 {rows.Count} 次, 模板 {model.templates.groups.Count} 组 (每组至少 {minCount} 次)");
 
             // ---------- 第 2 輪: 反手扭轉偏移 (要用到剛訓練好的扭轉模型) ----------
+            motion.SolveKernel();
             var roll = new RollAcc();
             var armRows = new List<ArmRow>();
             done = 0;
@@ -113,10 +117,17 @@ namespace BotPlay.Core
                 if (fr == null) continue;
                 roll.Accumulate(fr, rep, model);
                 CollectArm(fr, rep, model, armRows);
+                try { motion.AddResidual(fr, rep); } catch (Exception ex) { P($"   晃動統計失敗: {ex.Message}"); }
             }
             model.rollOffsets = roll.Solve();
             model.arm = BuildArm(armRows);
             model.style = style.Solve(P);
+            var (sway, jitter) = motion.Solve(P);
+            if (sway != null || jitter != null)
+            {
+                model.style = model.style ?? new StyleParams();
+                model.style.sway = sway; model.style.jitter = jitter;
+            }
             P($"手臂樣本 {armRows.Count} 次, 模板 {model.arm.groups.Count} 組");
             var hset = files.Select(f => (double)entryOf[f].info.height).Where(h => h > 1 && h < 2.5).ToList();
             if (hset.Count > 0 && headList.Count > 0)
