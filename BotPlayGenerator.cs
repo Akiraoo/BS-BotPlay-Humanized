@@ -204,7 +204,8 @@ namespace BotPlay
 
             replay.info = new ReplayInfo
             {
-                version = "2.0.0",
+                // BeatLeader 模組版本號. 伺服器上傳時要求第二段 >= 3 (例: "0.10.666"), "2.0.0" 會被擋成"請更新模組".
+                version = "0.10.666",
                 gameVersion = "1.40.8",
                 timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(),
                 playerID = "Bot Play",

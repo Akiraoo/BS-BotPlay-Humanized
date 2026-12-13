@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>BotPlay.Tools</RootNamespace>
+    <AssemblyName>BotUploadGui</AssemblyName>
+  </PropertyGroup>
+
+  <!-- 和命令列版共用上傳邏輯 / .bsor 檔頭讀取 -->
+  <ItemGroup>
+    <Compile Include="..\..\Core\BsorReader.cs" Link="Core\BsorReader.cs" />
+    <Compile Include="..\BotUpload\Uploader.cs" Link="Shared\Uploader.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+
+</Project>

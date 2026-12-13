@@ -36,6 +36,27 @@ ApModelTool keygen <私鑰.xml> <公鑰.xml>
 
 私鑰請放在 repo 以外的地方，**不要提交**。
 
+## BotUpload（C#，用 BeatLeader bot 帳號上傳回放）
+
+bot 帳號在 beatleader.com 的 Developer Portal 建立（分類選 Human-like），密碼用該頁的 Reset password 設定。
+
+**視窗版（建議）**：`dotnet build tools/BotUploadGui -c Release`，打開 `tools/BotUploadGui/bin/Release/net10.0-windows/BotUploadGui.exe`。
+會自動找到遊戲的 `UserData/BeatLeader/ReplayerCache`（遊戲內 BotPlay 存回放的地方），勾選 → 填 bot 帳號和密碼 → 上傳。只記住帳號名稱和資料夾（`%APPDATA%\BotPlay\BotUploadGui.json`），密碼不存檔。
+
+命令列版（和視窗版共用 `tools/BotUpload/Uploader.cs`）：
+
+```bash
+dotnet build tools/BotUpload -c Release
+BotUpload <檔案.bsor 或資料夾>... --dry-run              # 只檢查, 不登入
+BotUpload <檔案.bsor 或資料夾>... --login <bot 帳號>     # 密碼讀 BL_BOT_PASSWORD, 沒有就在終端機輸入
+```
+
+- 只上傳有 BotPlay 浮水印的回放（`--allow-foreign` 才會放行其他檔案），避免把真人回放傳到 bot 帳號。
+- 會略過 OST 譜（伺服器無法模擬）、分數為 0、模組版本號第二段 < 3 的檔案（舊版生成的 `2.0.0` 要重新生成）。
+- 伺服器會用遊戲模擬器重播算分，工具會列出伺服器分數和本機分數的差距。
+- BeatLeader 每個 IP 每天只能登入失敗 10 次：工具只登入一次，密碼錯就停止，不會重試。
+- 密碼不會寫進任何檔案；**不要**把密碼放進 repo 或指令稿。
+
 ### 遊戲外生成回放（debug 用）
 
 `generate` 和模組共用同一份生成器原始碼（`MotionGenerator` / `NoteSwingPlanner` / `PoseCalculator` / 人體模型），

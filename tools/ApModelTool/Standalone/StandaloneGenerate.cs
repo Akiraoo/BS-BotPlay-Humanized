@@ -151,7 +151,8 @@ namespace BotPlay.Tools
             w.Write((byte)1);
 
             w.Write((byte)0);   // info
-            Str(w, "2.0.0"); Str(w, "1.40.8"); Str(w, DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString());
+            // 模組版本號: BeatLeader 伺服器要求第二段 >= 3 (和 BotPlayGenerator 一致)
+            Str(w, "0.10.666"); Str(w, "1.40.8"); Str(w, DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString());
             Str(w, "Bot Play"); Str(w, "Bot Play"); Str(w, "steam");
             Str(w, "OpenVR"); Str(w, "Oculus"); Str(w, "Touch");
             Str(w, hash); Str(w, map.songName); Str(w, map.mapper); Str(w, difficulty);
