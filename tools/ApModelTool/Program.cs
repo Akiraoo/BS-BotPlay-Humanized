@@ -41,7 +41,7 @@ namespace BotPlay.Tools
         static void Usage()
         {
             Console.WriteLine("ApModelTool train <Replays> <out model.json> [--player ID] [--from yyyy-MM-dd] [--to yyyy-MM-dd] [--days N]\n" +
-                              "                  [--per-map 3] [--max 300] [--min-stars 0] [--ranked] [--prefer-acc] [--stars] [--offline] [--name N] [--author A]");
+                              "                  [--per-map 3] [--max 300] [--min-stars 0] [--ranked] [--prefer-acc] [--stars] [--offline] [--game 遊戲路徑] [--name N] [--author A]");
             Console.WriteLine("ApModelTool generate <譜面資料夾或hash> <難度> <模型(.apmodel/model.json/資料夾)> <輸出.bsor> [--left] [--na] [--mode Standard] [--game 遊戲路徑] [--verbose]");
             Console.WriteLine("ApModelTool pack <model.json> <out.apmodel> [--sign private.xml]");
             Console.WriteLine("ApModelTool unpack <in.apmodel> <out model.json>");
@@ -84,6 +84,7 @@ namespace BotPlay.Tools
                 selection = sel,
                 modelName = Opt(a, "--name", "my-model"),
                 author = Opt(a, "--author", ""),
+                gameDir = Opt(a, "--game"),   // 讀譜面 (躲牆 / 炸彈 / 切擊習慣); 不給就從 replay 資料夾往上推
                 modVersion = "ApModelTool",
                 mode = days != null ? "auto" : "manual",
                 rollingDays = days != null ? int.Parse(days) : 0,
