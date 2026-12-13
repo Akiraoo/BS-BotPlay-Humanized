@@ -56,6 +56,7 @@ namespace BotPlay.Tools
             if (upm != null) BombAvoider.UpMargin = float.Parse(upm, System.Globalization.CultureInfo.InvariantCulture);
             string safety = opt(a, "--bomb-safety", null);   // debug: 炸彈安全餘量 (米)
             if (safety != null) BombAvoider.Safety = float.Parse(safety, System.Globalization.CultureInfo.InvariantCulture);
+            string rsm = opt(a, "--roll-smooth", null); if (rsm != null) PoseCalculator.RollOffsetSmoothSigma = float.Parse(rsm, System.Globalization.CultureInfo.InvariantCulture);   // debug: 反手扭轉偏移的平滑 (秒)
             string armSmooth = opt(a, "--arm-smooth", null);   // debug: 手臂跟隨指向的平滑 (秒)
             if (armSmooth != null) PoseCalculator.ArmSmoothSigma = float.Parse(armSmooth, System.Globalization.CultureInfo.InvariantCulture);
 

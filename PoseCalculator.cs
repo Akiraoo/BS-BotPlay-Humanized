@@ -361,35 +361,45 @@ namespace BotPlay
             var rvs = SmoothVec2(rv, RollSmoothSigma / sdt);
             var rollF = RollSpring(rvs, sdt, false);
             var rollB = RollSpring(rvs, sdt, true);
-            var q = new Quaternion[ns];
+            // 反手: 切橫向/斜向方塊的瞬間前臂會大幅旋轉, 按 (手, 切割方向) 疊加真人的扭轉偏移曲線.
+            // 1) 兩刀之間交叉淡化 (以前取"最近的一刀", 換刀那一幀偏移會直接跳 50~100°)
+            // 2) 時間上平滑: 訓練時偏移是 "真人扭轉 - 指向模型的瞬時扭轉", 命中那一下指向掃得快, 曲線裡有 60~80 ms 寬的尖峰
+            //    是用來抵消模型自己的快速扭轉; 但生成時底下的扭轉已經過彈簧 / 限速, 尖峰抵消不到東西, 就變成劍繞軸猛扭 (tech 譜最明顯)
+            var off = new float[ns];
             int hc = 0;
-            float rollOff = 0f;
             for (int i = 0; i < ns; i++)
             {
                 float t = t0 + (i - pad) * sdt;
-                float roll = rollF[i] + 0.5f * Mathf.DeltaAngle(rollF[i], rollB[i]);
-                // 反手: 切橫向/斜向方塊的瞬間前臂會大幅旋轉, 按 (手, 切割方向) 疊加真人的扭轉偏移曲線
-                while (hc < ctx.hitTimes.Length && ctx.hitTimes[hc] < t - RollOffsets.Window) hc++;
-                float best = 0f, bestD = float.MaxValue;
-                for (int h = hc; h < ctx.hitTimes.Length && ctx.hitTimes[h] <= t + RollOffsets.Window; h++)
-                {
-                    float d = Mathf.Abs(t - ctx.hitTimes[h]);
-                    if (d < bestD) { bestD = d; best = RollOffsets.At(isLeft, ctx.hitDirs[h], t - ctx.hitTimes[h]); }
-                }
-                q[i] = HumanModel.Compose(fwd[i], roll + best);
-                // Compose 的滾轉基準在 "劍指向正後方" 附近是奇異的: 指向一跨過那裡, 同樣的滾轉角會翻 180°,
-                // 後面的四元數平滑會把劍尖甩到別的方向 (ranked 批次 / Konpeito Extremists: 一幀 110~150°).
-                // 偵測到這種翻轉時加一個滾轉偏移接上前一幀, 之後偏移以 RollOffsetDecay 度/秒慢慢歸零
-                if (i > 0)
-                {
-                    Quaternion qi = Quaternion.AngleAxis(rollOff, fwd[i]) * q[i];
-                    Quaternion trans = Quaternion.FromToRotation(fwd[i - 1], fwd[i]) * q[i - 1];
-                    float tw = TwistDeg(qi, trans, fwd[i]);
-                    if (Mathf.Abs(tw) > RollFlipDeg) rollOff = Mathf.DeltaAngle(0f, rollOff - tw);
-                    float step = RollOffsetDecay * sdt;
-                    rollOff = Mathf.Abs(rollOff) <= step ? 0f : rollOff - Mathf.Sign(rollOff) * step;
-                    q[i] = Quaternion.AngleAxis(rollOff, fwd[i]) * q[i];
-                }
+                while (hc + 1 < ctx.hitTimes.Length && ctx.hitTimes[hc + 1] <= t) hc++;
+                int h0 = hc < ctx.hitTimes.Length && ctx.hitTimes[hc] <= t ? hc : -1;   // 前一刀
+                int h1 = h0 < 0 ? (ctx.hitTimes.Length > 0 ? 0 : -1) : (h0 + 1 < ctx.hitTimes.Length ? h0 + 1 : -1);   // 下一刀
+                float a = h0 >= 0 ? RollOffsets.At(isLeft, ctx.hitDirs[h0], t - ctx.hitTimes[h0]) : 0f;
+                float b = h1 >= 0 ? RollOffsets.At(isLeft, ctx.hitDirs[h1], t - ctx.hitTimes[h1]) : 0f;
+                if (h0 >= 0 && h1 >= 0) off[i] = Mathf.Lerp(a, b, BotPlayMath.SmoothStep((t - ctx.hitTimes[h0]) / Mathf.Max(1e-4f, ctx.hitTimes[h1] - ctx.hitTimes[h0])));
+                else off[i] = a + b;
+            }
+            off = SmoothFloat(off, RollOffsetSmoothSigma / sdt);
+
+            // 底下的扭轉 + 反手偏移, 合起來再限速 (正向 + 反向平均, 不產生延遲)
+            var total = new float[ns];
+            for (int i = 0; i < ns; i++) total[i] = rollF[i] + 0.5f * Mathf.DeltaAngle(rollF[i], rollB[i]) + off[i];
+            total = RateLimitSym(total, MaxRollSpeed * sdt);
+
+            // Compose 的滾轉基準 ("+z 轉到 f 的最小旋轉") 在 "劍指向正後方" 附近是奇異的: 大幅拉弓時劍尖掃過那附近,
+            // 同樣的滾轉角會在幾個取樣內轉 180° (Light E+: 60 ms 轉半圈). 以前只抓一個取樣內 > 25° 的翻轉, 分散在幾個取樣的抓不到.
+            // 改成逐幀搬運: 上一幀的姿態跟著指向的最小旋轉走, 再加上這一幀的扭轉變化量;
+            // 和目標 (Compose) 的差距只慢慢補回, 越接近正後方補得越少 (那裡的目標本身不可信).
+            var q = new Quaternion[ns];
+            for (int i = 0; i < ns; i++)
+            {
+                Quaternion target = HumanModel.Compose(fwd[i], total[i]);
+                if (i == 0) { q[i] = target; continue; }
+                Quaternion trans = Quaternion.AngleAxis(Mathf.DeltaAngle(total[i - 1], total[i]), fwd[i])
+                                 * Quaternion.FromToRotation(q[i - 1] * Vector3.forward, fwd[i]) * q[i - 1];   // 以上一幀實際的指向為準, 不累積誤差
+                float tw = TwistDeg(target, trans, fwd[i]);
+                float trust = BotPlayMath.SmoothStep((fwd[i].z + 0.95f) / 0.4f);   // 指向正後方 (z = -1) → 0, z > -0.55 → 1
+                float c = RollCatchUp * sdt * trust;
+                q[i] = (Quaternion.AngleAxis(Mathf.Clamp(tw, -c, c), fwd[i]) * trans).normalized;
             }
             q = SmoothQuat(q, RotSmoothSigma / sdt);
 
@@ -429,8 +439,8 @@ namespace BotPlay
             }
         }
 
-        const float RollFlipDeg = 25f;          // 相鄰兩個取樣之間滾轉差超過這個 = Compose 的奇異點翻轉 (正常的扭轉每個取樣只有幾度)
-        const float RollOffsetDecay = 360f;     // 接上翻轉的滾轉偏移每秒歸零多少度
+        const float RollCatchUp = 600f;          // 逐幀搬運的扭轉和目標有差距時, 每秒最多補回多少度
+        public static float RollOffsetSmoothSigma = 0.035f;   // 反手扭轉偏移的時間平滑 (秒), 去掉訓練資料裡的抵消尖峰
 
         // a 相對 b (兩者指向都是 f) 多轉了多少度 (繞 f)
         static float TwistDeg(Quaternion a, Quaternion b, Vector3 f)
@@ -558,6 +568,34 @@ namespace BotPlay
             for (int i = -r; i <= r; i++) { k[i + r] = Mathf.Exp(-0.5f * i * i / (sigma * sigma)); sum += k[i + r]; }
             for (int i = 0; i < k.Length; i++) k[i] /= sum;
             return k;
+        }
+
+        static float[] SmoothFloat(float[] v, float sigma)
+        {
+            var k = Kernel(sigma); int r = k.Length / 2, n = v.Length;
+            var o = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                float acc = 0f;
+                for (int j = -r; j <= r; j++) acc += v[Mathf.Clamp(i + j, 0, n - 1)] * k[j + r];
+                o[i] = acc;
+            }
+            return o;
+        }
+
+        /// <summary>每個取樣最多變化 maxStep (度); 正向和反向各做一次取平均, 峰值不會往後拖</summary>
+        static float[] RateLimitSym(float[] v, float maxStep)
+        {
+            int n = v.Length;
+            if (n == 0) return v;
+            var f = new float[n]; var b = new float[n];
+            f[0] = v[0];
+            for (int i = 1; i < n; i++) f[i] = f[i - 1] + Mathf.Clamp(Mathf.DeltaAngle(f[i - 1], v[i]), -maxStep, maxStep);
+            b[n - 1] = v[n - 1];
+            for (int i = n - 2; i >= 0; i--) b[i] = b[i + 1] + Mathf.Clamp(Mathf.DeltaAngle(b[i + 1], v[i]), -maxStep, maxStep);
+            var o = new float[n];
+            for (int i = 0; i < n; i++) o[i] = f[i] + 0.5f * Mathf.DeltaAngle(f[i], b[i]);
+            return o;
         }
 
         static Vector2[] SmoothVec2(Vector2[] v, float sigma)
