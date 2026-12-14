@@ -72,7 +72,20 @@ namespace BotPlay
         public static (int hit, int pushes) AvoidBombs(MotionFrames m, List<NoteData> bombs, float njs, float hj)
         {
             if (!BombCheck || bombs == null || bombs.Count == 0 || njs <= 0f) return (0, 0);
-            var bl = new List<NoteData>(bombs); bl.Sort((a, b) => a.time.CompareTo(b.time));
+            var tg = new List<(NoteData n, int hand, float tEnd, float clear)>();
+            foreach (var b in bombs) tg.Add((b, -1, b.time, BombTarget));
+            int pushes = Push(m, tg, njs, hj);
+            return (CountBombHits(m, bombs, njs, hj, BombRadius, out _), pushes);
+        }
+
+        /// <summary>另一隻手的方塊: 劍掃過的區域離它的中心至少這麼遠 (小碰撞盒 0.35 立方, 外接球半徑 0.30)</summary>
+        public static float WrongNoteClear = 0.32f;
+
+        /// <summary>照遊戲判定把劍轉開: 每個目標 (炸彈 / 別隻手的方塊) 在 tEnd 之前, hand (-1 = 兩手) 掃過的區域要離它 clear 以上</summary>
+        public static int Push(MotionFrames m, List<(NoteData n, int hand, float tEnd, float clear)> targets, float njs, float hj)
+        {
+            if (targets == null || targets.Count == 0 || njs <= 0f) return 0;
+            var bl = new List<(NoteData n, int hand, float tEnd, float clear)>(targets); bl.Sort((a, b) => a.n.time.CompareTo(b.n.time));
             float window = 1.4f / njs;   // 炸彈在 note.time 前這麼久以內才可能碰到 (深度 0.9 + 1.4 m)
             int sigmaF = Mathf.Max(1, Mathf.RoundToInt(BombSpread / m.dt));
             int pushes = 0;
@@ -83,10 +96,12 @@ namespace BotPlay
                 {
                     var pos = h == 0 ? m.leftPos : m.rightPos;
                     var rot = h == 0 ? m.leftRot : m.rightRot;
-                    foreach (var b in bl)
+                    foreach (var tgt in bl)
                     {
+                        if (tgt.hand >= 0 && tgt.hand != h) continue;
+                        var b = tgt.n; float clear = tgt.clear;
                         int k0 = Mathf.Max(1, Mathf.CeilToInt((b.time - window - m.t0) / m.dt));
-                        int k1 = Mathf.Min(m.count - 1, Mathf.FloorToInt((b.time - m.t0) / m.dt));
+                        int k1 = Mathf.Min(m.count - 1, Mathf.FloorToInt((tgt.tEnd - m.t0) / m.dt));
                         float worst = 9f; int wk = -1; Vector3 wc = Vector3.zero;
                         for (int k = k0; k <= k1; k++)
                         {
@@ -97,14 +112,14 @@ namespace BotPlay
                             float d = SweepDist(c, top, bot, pm);
                             if (d < worst) { worst = d; wk = k; wc = c; }
                         }
-                        if (wk < 0 || worst >= BombTarget) continue;
+                        if (wk < 0 || worst >= clear) continue;
                         // 以手柄為軸, 把劍身往離開炸彈的方向轉 (這一幀和上一幀都會影響掃過的區域, 所以前後幾幀一起轉)
                         Vector3 f = rot[wk] * Vector3.forward, p0 = pos[wk];
                         float along = Mathf.Clamp(Vector3.Dot(wc - p0, f), 0.15f, BladeLen);
                         Vector3 perp = (p0 + f * along) - wc; perp -= f * Vector3.Dot(perp, f);
                         float pd = perp.magnitude;
                         Vector3 away = pd > 1e-4f ? perp / pd : Vector3.Cross(f, Vector3.forward).normalized;
-                        float want = pd + (BombTarget - worst) + 0.02f;
+                        float want = pd + (clear - worst) + 0.02f;
                         float delta = (Mathf.Atan2(want, along) - Mathf.Atan2(pd, along)) * Mathf.Rad2Deg;
                         Vector3 axis = Vector3.Cross(f, away);
                         if (axis.sqrMagnitude < 1e-8f) continue;
@@ -120,7 +135,23 @@ namespace BotPlay
                 }
                 if (changed == 0) break;
             }
-            return (CountBombHits(m, bombs, njs, hj, BombRadius, out _), pushes);
+            foreach (var tgt in bl)
+                if (tgt.hand >= 0)
+                {
+                    var pos = tgt.hand == 0 ? m.leftPos : m.rightPos; var rot = tgt.hand == 0 ? m.leftRot : m.rightRot;
+                    int k0 = Mathf.Max(1, Mathf.CeilToInt((tgt.n.time - window - m.t0) / m.dt));
+                    int k1 = Mathf.Min(m.count - 1, Mathf.FloorToInt((tgt.tEnd - m.t0) / m.dt));
+                    float worst = 9f; int wk = -1;
+                    for (int k = k0; k <= k1; k++)
+                    {
+                        Vector3 bot = pos[k], top = bot + rot[k] * Vector3.forward * BladeLen;
+                        Vector3 pm = (pos[k - 1] + (pos[k - 1] + rot[k - 1] * Vector3.forward * BladeLen)) * 0.5f;
+                        float d = SweepDist(ObjectPos(tgt.n, m.t0 + k * m.dt, njs, hj), top, bot, pm);
+                        if (d < worst) { worst = d; wk = k; }
+                    }
+                    Plugin.Log?.Debug($"[GameRules] 躲別隻手的方塊 t={tgt.n.time:F2} 手 {tgt.hand}: 最近 {worst * 100f:F0} cm @ {(m.t0 + wk * m.dt - tgt.n.time) * 1000f:F0} ms");
+                }
+            return pushes;
         }
 
         /// <summary>照遊戲判定算會撞到幾顆炸彈 (clear 以內算撞到); minDist = 全部炸彈裡最近的距離</summary>
@@ -150,6 +181,107 @@ namespace BotPlay
                 minDist = Mathf.Min(minDist, best);
             }
             return hits;
+        }
+
+        // ================= 方塊: 照遊戲判定模擬每顆有沒有好好被切到 =================
+        public static bool NoteCheck = true;
+        public enum CutResult { Good, Bad, Miss }
+        public struct NoteSim { public NoteData note; public CutResult res; public int hand; public float time; public string why; }
+        static readonly float[] RollDeg = { 180f, 0f, -90f, 90f, -135f, 135f, -45f, 45f, 0f };
+
+        static Vector3 Top(MotionFrames m, int h, int k) => (h == 0 ? m.leftPos : m.rightPos)[k] + (h == 0 ? m.leftRot : m.rightRot)[k] * Vector3.forward * BladeLen;
+        static Vector3 Bot(MotionFrames m, int h, int k) => (h == 0 ? m.leftPos : m.rightPos)[k];
+
+        /// <summary>
+        /// 照遊戲的 NoteCutter 模擬: 每一幀用劍掃過的長方形和方塊的大碰撞盒 (0.8x0.5x1.0, 往後 0.25) / 小碰撞盒 (0.35 立方) 做重疊測試, 左劍先.
+        /// 碰到大盒而且 方向在 ±60° 內 (點塊不看)、劍速 > 2、手對 → 好切; 碰到小盒但不符合 → 切錯. 方塊朝向: 從頭 (高度往方塊拉 0.8) 看過去, 再照箭頭轉.
+        /// </summary>
+        public static List<NoteSim> SimulateNotes(MotionFrames m, List<NoteData> notes, float njs, float hj, bool noArrows)
+        {
+            var res = new List<NoteSim>();
+            foreach (var n in notes)
+            {
+                var r = new NoteSim { note = n, res = CutResult.Miss, hand = -1 };
+                int k0 = Mathf.Max(1, Mathf.CeilToInt((n.time - 0.35f - m.t0) / m.dt));
+                int k1 = Mathf.Min(m.count - 1, Mathf.FloorToInt((n.time + 0.15f - m.t0) / m.dt));
+                int want = n.colorType == ColorType.ColorA ? 0 : 1;
+                int cd = noArrows ? 8 : Mathf.Clamp((int)n.cutDirection, 0, 8);
+                for (int k = k0; k <= k1 && r.res == CutResult.Miss; k++)
+                {
+                    float t = m.t0 + k * m.dt;
+                    Vector3 c = ObjectPos(n, t, njs, hj);
+                    Vector3 hp = m.headPos[k]; hp.y += (c.y - hp.y) * 0.8f;
+                    Vector3 f = (c - hp).normalized;
+                    float a = RollDeg[cd] * Mathf.Deg2Rad;
+                    Vector3 up = new Vector3(-Mathf.Sin(a), Mathf.Cos(a), 0f); up -= f * Vector3.Dot(up, f); up.Normalize();
+                    Vector3 rx = Vector3.Cross(up, f);
+                    for (int h = 0; h < 2; h++)
+                    {
+                        Vector3 top = Top(m, h, k), bot = Bot(m, h, k);
+                        Vector3 pm = (Top(m, h, k - 1) + Bot(m, h, k - 1)) * 0.5f;
+                        RectBox(top, bot, pm, out Vector3 rc, out Vector3 ru, out Vector3 rv, out Vector3 rn, out float hu, out float hv);
+                        bool big = Sat(rc, ru, rv, rn, hu, hv, c - 0.25f * f, rx, up, f, 0.4f, 0.25f, 0.5f);
+                        bool small = Sat(rc, ru, rv, rn, hu, hv, c, rx, up, f, 0.175f, 0.175f, 0.175f);
+                        if (!big && !small) continue;
+                        Vector3 cv = top - Top(m, h, k - 1);
+                        float spd = cv.magnitude / m.dt;
+                        float vx = Vector3.Dot(cv, rx), vy = Vector3.Dot(cv, up), vz = Vector3.Dot(cv, f);
+                        bool along = Mathf.Abs(vz) > Mathf.Abs(vx) * 10f && Mathf.Abs(vz) > Mathf.Abs(vy) * 10f;
+                        float ang = Mathf.Atan2(vy, vx) * Mathf.Rad2Deg;
+                        bool dirOk = cd == 8 || (!along && ang > -150f && ang < -30f);
+                        bool ok = dirOk && spd > 2f && h == want;
+                        if (big && ok) { r.res = CutResult.Good; r.hand = h; r.time = t; break; }
+                        if (small) { r.res = CutResult.Bad; r.hand = h; r.time = t; r.why = h != want ? "saber" : !dirOk ? $"dir {ang + 90f:F0}°" : "speed"; break; }
+                    }
+                }
+                res.Add(r);
+            }
+            return res;
+        }
+
+        static void RectBox(Vector3 top, Vector3 bot, Vector3 pm, out Vector3 c, out Vector3 u, out Vector3 v, out Vector3 n, out float hu, out float hv)
+        {
+            u = top - bot; float len = u.magnitude; u /= len; hu = len * 0.5f;
+            n = Vector3.Cross(bot - pm, top - pm);
+            if (n.sqrMagnitude < 1e-10f)
+            {
+                v = Vector3.Cross(u, Vector3.forward); if (v.sqrMagnitude < 1e-8f) v = Vector3.Cross(u, Vector3.up);
+                v.Normalize(); n = Vector3.Cross(u, v); hv = 0f; c = (top + bot) * 0.5f; return;
+            }
+            n.Normalize(); v = Vector3.Cross(u, n);
+            float w = Mathf.Abs(Vector3.Dot(pm - top, v)); hv = w * 0.5f;
+            c = (top + bot) * 0.5f - v * hv;
+        }
+
+        // 分離軸測試: 長方形 (厚度 0) vs 方塊的碰撞盒
+        static bool Sat(Vector3 ca, Vector3 a0, Vector3 a1, Vector3 a2, float h0, float h1, Vector3 cb, Vector3 b0, Vector3 b1, Vector3 b2, float e0, float e1, float e2)
+        {
+            Vector3 d = cb - ca;
+            Vector3[] A = { a0, a1, a2 }, B = { b0, b1, b2 };
+            float[] ha = { h0, h1, 0f }, hb = { e0, e1, e2 };
+            bool Sep(Vector3 ax)
+            {
+                float l = ax.magnitude; if (l < 1e-6f) return false; ax /= l;
+                float ra = 0f, rb = 0f;
+                for (int i = 0; i < 3; i++) { ra += ha[i] * Mathf.Abs(Vector3.Dot(A[i], ax)); rb += hb[i] * Mathf.Abs(Vector3.Dot(B[i], ax)); }
+                return Mathf.Abs(Vector3.Dot(d, ax)) > ra + rb;
+            }
+            for (int i = 0; i < 3; i++) { if (Sep(A[i]) || Sep(B[i])) return false; }
+            for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) if (Sep(Vector3.Cross(A[i], B[j]))) return false;
+            return true;
+        }
+
+        /// <summary>debug: 這隻手在 [note.time + a, note.time + b] 之間掃過的區域離方塊中心最近多少、在哪個時間 (ms)</summary>
+        public static (float dist, float ms) Closest(MotionFrames m, NoteData n, int h, float a, float b, float njs, float hj)
+        {
+            int k0 = Mathf.Max(1, Mathf.CeilToInt((n.time + a - m.t0) / m.dt)), k1 = Mathf.Min(m.count - 1, Mathf.FloorToInt((n.time + b - m.t0) / m.dt));
+            float best = 9f; int bk = k0;
+            for (int k = k0; k <= k1; k++)
+            {
+                float d = SweepDist(ObjectPos(n, m.t0 + k * m.dt, njs, hj), Top(m, h, k), Bot(m, h, k), (Top(m, h, k - 1) + Bot(m, h, k - 1)) * 0.5f);
+                if (d < best) { best = d; bk = k; }
+            }
+            return (best, (m.t0 + bk * m.dt - n.time) * 1000f);
         }
     }
 }

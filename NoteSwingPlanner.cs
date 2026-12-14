@@ -190,6 +190,11 @@ namespace BotPlay
         // 箭頭轉向 + 躲頭加起來最多歪幾度: 遊戲容許 ±60°, 留 20° 給手臂動作 / 抖動
         // (Myths E+ 27.40 s: 轉向 30° + 躲頭 40° = 70°, 伺服器判切錯)
         public static float MaxTotalTilt = 40f;
+        /// <summary>
+        /// 照遊戲判定會切錯 / 漏的方塊 (MotionGenerator 生成完模擬出來的): 重新規劃時這幾刀用保守的切法 ——
+        /// 在方塊時間切 (不提早)、不照箭頭轉向歪、不躲頭歪
+        /// </summary>
+        public static readonly HashSet<NoteData> SafeNotes = new HashSet<NoteData>(new BotPlayMath.RefEq());
 
         /// <summary>
         /// 箭頭轉向: 和上一刀比要轉向時, 實際揮的方向往"少轉"那邊歪 (遊戲 ±60° 內都算切對). 真人轉 90° 間隔 0.2 s 時中位歪 16°, 前 10% 歪 40° 以上;
@@ -212,7 +217,7 @@ namespace BotPlay
             for (int i = 1; i < n; i++)
             {
                 float u = (float)rng.NextDouble();
-                if (chained[i] || !HasDirection(sorted[i])) continue;
+                if (chained[i] || !HasDirection(sorted[i]) || SafeNotes.Contains(sorted[i])) continue;
                 // 一刀切好幾顆 (疊塊 / 滑塊) 不歪: 方塊沿著箭頭排成一線, 歪了切面就碰不到後面那幾顆 (APT E+ 離中心 20~30 cm)
                 if (i + 1 < n && chained[i + 1]) continue;
                 float gap = sorted[i].time - sorted[i - 1].time;
@@ -238,7 +243,7 @@ namespace BotPlay
             if (!HeadTilt || noArrows || pen == null) return res;
             int n = pen.Length;
             var cand = new List<int>();
-            for (int i = 0; i < n; i++) if (pen[i] > HeadTiltPen && HasDirection(sorted[i])) cand.Add(i);
+            for (int i = 0; i < n; i++) if (pen[i] > HeadTiltPen && HasDirection(sorted[i]) && !SafeNotes.Contains(sorted[i])) cand.Add(i);
             if (cand.Count == 0) return res;
 
             var best = flow != null ? (float[])flow.Clone() : new float[n];
@@ -659,7 +664,11 @@ namespace BotPlay
         /// 用伺服器重算 bot 115 E+ 的切面距離校準, 0.90 最吻合 (本機算的和伺服器平均差 0.7 cm). 用 0.72 的話瞄準點比方塊近 0.14~0.17 m, 劍身斜著指過去, 切面偏離真正的中心幾公分
         /// (伺服器準度 11.9/15, 本機以為 14.9)
         /// </summary>
-        public static float NoteZ0 = 0.90f;   // 切的時候方塊至少離多遠 (米): 單塊 / 一刀好幾塊
+        public static float NoteZ0 = 0.90f;
+        /// <summary>一刀切好幾塊時, 劍掃過去的角速度 (度/秒): 幾乎同時的方塊照夾角錯開命中時間</summary>
+        public static float StackSweepRate = 1500f;
+        /// <summary>false = 只有照遊戲判定會切錯 / 漏的那幾刀才錯開 (全部錯開時 9 張譜平均準度不變, 但個別譜 ±0.3~0.5)</summary>
+        public static bool StaggerAll = false;   // 切的時候方塊至少離多遠 (米): 單塊 / 一刀好幾塊
 
         /// <summary>
         /// 按模型的 style.cuts 決定每一刀: 命中時間 hitT (提早切), 方塊在那時的中心 center, 劍要穿過的點 aim (中心 - 偏移 × 法線).
@@ -693,6 +702,8 @@ namespace BotPlay
                 bool multi = false; for (int i = i0 + 1; i <= i1; i++) if (Vector3.Distance(BotPlayMath.GetNotePos(notes[i]), BotPlayMath.GetNotePos(notes[i0])) > 0.3f) { multi = true; break; }
                 depth = Mathf.Max(depth, multi ? MinStackDepth : MinDepth);
                 float lead = Mathf.Clamp((depth - BombAvoider.BombHitZ) / BombAvoider.BombSpeed, -0.05f, 0.15f);
+                bool safe = false; for (int i = i0; i <= i1; i++) if (SafeNotes.Contains(notes[i])) { safe = true; break; }
+                if (safe) lead = 0f;
                 // 筆畫之間不能因為各自提早不同而順序顛倒 (留 5 ms)
                 if (notes[i0].time - lead < prevEnd + 0.005f) lead = notes[i0].time - prevEnd - 0.005f;
                 depth = BombAvoider.BombHitZ + lead * BombAvoider.BombSpeed;
@@ -700,11 +711,21 @@ namespace BotPlay
                 float[] table = cs.offset != null && h * 9 + cd < cs.offset.Length ? cs.offset[h * 9 + cd] : null;
                 if (table == null) table = cs.offsetAll?[h];
                 float off = cs.Sample(table, (float)rng.NextDouble()) * CutOffsetScale;
+                Vector3 wb = isLeft ? BotPlayMath.LeftWristBase : BotPlayMath.RightWristBase;
                 for (int i = i0; i <= i1; i++)
                 {
                     hitT[i] = notes[i].time - lead;
+                    // 一刀切好幾塊而且幾乎同時 (疊塊 / 同一拍分開的兩塊): 劍要掃過去, 不能同一瞬間指著兩個地方 (Demon's Shot 230.18 兩塊相距 1.3 m, 劍只有 1 m).
+                    // 照從手腕看過去的夾角 / StackSweepRate 錯開命中時間 (照遊戲判定會出錯的那幾刀才做)
+                    if (i > i0 && (safe || StaggerAll))
+                    {
+                        Vector3 pa = BotPlayMath.GetNotePos(notes[i - 1]) - wb, pb = BotPlayMath.GetNotePos(notes[i]) - wb;
+                        float need = Vector3.Angle(pa, pb) / StackSweepRate;
+                        if (hitT[i] - hitT[i - 1] < need) hitT[i] = hitT[i - 1] + need;
+                    }
+                    float li = notes[i].time - hitT[i];
                     // 深度習慣 (depth) 是照訓練器的 0.72 + NJS × 提早 換算的, 只用來決定提早多少; 方塊實際的位置要用 NoteZ0
-                    Vector3 c = BotPlayMath.GetNotePos(notes[i]); c.z = NoteZ0 + lead * BombAvoider.BombSpeed;
+                    Vector3 c = BotPlayMath.GetNotePos(notes[i]); c.z = NoteZ0 + li * BombAvoider.BombSpeed;
                     center[i] = c;
                     Vector3 nc = axis[i] * CutStyle.CanonSign(axis[i].x, axis[i].y, !isLeft);
                     aim[i] = c - nc * off;

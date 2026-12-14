@@ -50,7 +50,43 @@ namespace BotPlay
         /// allNotes: 要切的方塊 (已按時間排序, 左手模式已映象); bombs / obstacles: 炸彈和牆.
         /// njs: 炸彈飛行速度; rt: 反應時間.
         /// </summary>
+        /// <summary>照遊戲判定檢查後, 最多重新生成幾次修切錯 / 漏</summary>
+        public static int RepairPasses = 3;
+        static readonly List<(NoteData n, int hand, float tEnd, float clear)> _wrongHand = new List<(NoteData, int, float, float)>();
+
         public static MotionFrames Generate(List<NoteData> allNotes, List<NoteData> bombs, List<ObstacleData> obstacles,
+                                            float njs, float rt, bool leftHanded, bool noArrows)
+        {
+            NoteSwingPlanner.SafeNotes.Clear(); _wrongHand.Clear();
+            MotionFrames m = null;
+            for (int pass = 0; ; pass++)
+            {
+                m = GenerateOnce(allNotes, bombs, obstacles, njs, rt, leftHanded, noArrows);
+                if (!GameRules.NoteCheck) return m;
+                var sim = GameRules.SimulateNotes(m, allNotes, njs, rt, noArrows);
+                int nb = 0, nm = 0, added = 0;
+                bool last = pass >= RepairPasses;
+                foreach (var r in sim)
+                {
+                    if (r.res == GameRules.CutResult.Good) continue;
+                    if (r.res == GameRules.CutResult.Bad) nb++; else nm++;
+                    Plugin.Log?.Debug($"[GameRules] 第 {pass + 1} 次 {(r.res == GameRules.CutResult.Bad ? "切錯" : "漏")} t={r.note.time:F2} {(r.note.colorType == ColorType.ColorA ? "L" : "R")} ({r.note.lineIndex},{(int)r.note.noteLineLayer}) {r.why} | 自己的劍最近 {GameRules.Closest(m, r.note, r.note.colorType == ColorType.ColorA ? 0 : 1, -0.15f, 0.06f, njs, rt)}");
+                    if (last) continue;
+                    // 方塊時間之後才被別隻手碰到 = 這隻手自己沒切到 (別隻手只是後來掃過), 當成漏處理
+                    if (r.res == GameRules.CutResult.Bad && r.why == "saber" && r.time < r.note.time - 0.005f)
+                    {
+                        // 別隻手的劍先碰到: 那隻手在方塊被切之前要離它遠一點
+                        bool dup = false; foreach (var w in _wrongHand) if (ReferenceEquals(w.n, r.note)) dup = true;
+                        if (!dup) { _wrongHand.Add((r.note, r.hand, r.note.time, GameRules.WrongNoteClear)); added++; }
+                    }
+                    else if (NoteSwingPlanner.SafeNotes.Add(r.note)) added++;
+                }
+                Plugin.Log?.Info($"[GameRules] 方塊 (遊戲判定, 第 {pass + 1} 次): 切錯 {nb}, 漏 {nm}");
+                if (nb + nm == 0 || pass >= RepairPasses || added == 0) return m;
+            }
+        }
+
+        static MotionFrames GenerateOnce(List<NoteData> allNotes, List<NoteData> bombs, List<ObstacleData> obstacles,
                                             float njs, float rt, bool leftHanded, bool noArrows)
         {
             float startTime = 0f;
@@ -189,6 +225,8 @@ namespace BotPlay
 
             // 最後一道: 照遊戲本體的判定 (劍掃過的區域 vs 半徑 0.18 的炸彈, 只到 note.time) 檢查, 太近就把劍轉開.
             // 前面的躲避用的是自己的近似 (手腕 + 1.6 m 劍、炸彈深度 0.72、飛過去之後也算), 和遊戲有出入 (Myths E+ 221.15 s 撞到)
+            // 別隻手的方塊 (照遊戲判定被這隻手先碰到, 會切錯): 把劍轉開
+            if (_wrongHand.Count > 0) GameRules.Push(m, _wrongHand, njs, rt);
             if (bombs != null && bombs.Count > 0)
             {
                 var (bh, bp) = GameRules.AvoidBombs(m, bombs, njs, rt);
