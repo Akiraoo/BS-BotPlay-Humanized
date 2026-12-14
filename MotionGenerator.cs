@@ -280,8 +280,8 @@ namespace BotPlay
             }
         }
 
-        public static float BombClear = 0.26f;       // 劍身離炸彈中心至少這麼遠 (炸彈 0.18 + 劍 0.02 = 0.20 算撞到)
-        public static float BombClearSoft = 0.08f;
+        public static float BombClear = 0.21f;       // 劍身離炸彈中心至少這麼遠 (原本 0.26 + 0.08: 推得太遠, 炸彈旁邊的方塊揮不下去)
+        public static float BombClearSoft = 0.03f;
 
         static Quaternion AvoidBombs(float t, Vector3 wrist, Quaternion rot, (float t, Vector3 p)[] bl, float[] bt, float[] hits)
         {

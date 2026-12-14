@@ -50,7 +50,11 @@ namespace BotPlay.Tools
             if (a.Contains("--no-plane-hold")) PoseCalculator.PlaneHold = false;
             if (a.Contains("--plane-hold")) PoseCalculator.PlaneHold = true;   // debug
             if (a.Contains("--no-plane-pin")) PoseCalculator.PlanePin = false;   // debug: 命中前後不壓進規劃的揮刀平面   // debug: 命中前後不壓平刀路 (舊版)
-            if (a.Contains("--no-amp-floor")) NoteSwingPlanner.AmpFloor = false;   // debug: 快速來回揮不放大幅度 (舊版)
+            if (a.Contains("--no-amp-floor")) NoteSwingPlanner.AmpFloor = false;
+            if (a.Contains("--bomb-no-amp")) NoteSwingPlanner.BombNoAmp = true;   // debug: 舊版
+            if (a.Contains("--bomb-model-safety")) BombAvoider.SafetyFromModel = true;   // debug: 舊版
+            { var ds = opt(a, "--dot-bomb-safety", null); if (ds != null) BombAvoider.DotBombSafety = float.Parse(ds, System.Globalization.CultureInfo.InvariantCulture); }   // debug
+            { var bs = opt(a, "--bomb-clear-soft", null); if (bs != null) MotionGenerator.BombClearSoft = float.Parse(bs, System.Globalization.CultureInfo.InvariantCulture); }   // debug   // debug: 快速來回揮不放大幅度 (舊版)
             if (a.Contains("--no-pace")) SwingTemplates.PaceByNjs = false;   // debug: 不按 NJS 調整揮刀節奏 (舊版)
             string mtw = opt(a, "--max-twist", null); if (mtw != null) PoseCalculator.MaxTwistInWindow = float.Parse(mtw, System.Globalization.CultureInfo.InvariantCulture);   // debug: 0.6 秒內最多扭轉 (大數字 = 舊版)
             string hcs = opt(a, "--head-soft", null); if (hcs != null) MotionGenerator.HeadClearSoft = float.Parse(hcs, System.Globalization.CultureInfo.InvariantCulture);   // debug

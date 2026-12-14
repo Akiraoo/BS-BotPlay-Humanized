@@ -373,7 +373,7 @@ namespace BotPlay
                 preGain[k] = postGain[k] = 1f;
                 if (!AmpFloor) continue;
                 // 附近有炸彈時不放大: 揮大了容易碰到炸彈, 躲炸彈的偏移會把命中拉歪 (visions E+ 2:48 離中心 1 m)
-                if (bombs != null && bombs.Count > 0)
+                if (BombNoAmp && bombs != null && bombs.Count > 0)
                 {
                     float a0 = sStart[k] - 0.3f, a1 = sEnd[k] + 0.3f; bool near = false;
                     foreach (var bb in bombs) if (bb.time >= a0 && bb.time <= a1) { near = true; break; }
@@ -792,6 +792,7 @@ namespace BotPlay
         public static int Legacy = 0;   // debug: 位元 1 = 關鍵幀用 Quaternion.Slerp, 2 = 躲炸彈過渡不繞前方, 4 = 收勢->預揮 直接 Slerp
         public static float StripSwingAmp = 0.3f;
         public static bool AmpFloor = true;
+        public static bool BombNoAmp = false;   // 舊版: 附近有炸彈時不放大幅度 (炸彈碰撞範圍很小, 不需要)
         public static float FloorPreAngle = 115f;    // 預揮至少這麼大 (計分要 100°, 之後的平滑會吃掉一些)
         // 收勢模板的角度縮放. 模板照原樣時收勢約 120°, 真人約 76°: tech 轉向時劍甩過頭頂往後指, 下一刀只能從後面繞回來
         // (Zombies E+ 左手 ↑ 接 ←: 真人兩刀間轉 181°, 生成器 349°). 0.75: 繞圈大致消失, 分數少 0.3~0.5%; 0.6 少 0.7~1.2%
@@ -1167,12 +1168,18 @@ namespace BotPlay
         public const float BombRadius = 0.20f;   // 炸彈半徑 0.18 + 劍身半徑 0.02
         // 在判定半徑之外再留的餘量(米). 原本 0.07: 劍總是貼著炸彈過 (斯皮奇 Hard: 生成中位 0.54 m, 真人 0.90 m).
         // 真人 40 份回放 / 5719 顆炸彈: 距離中位 1.00 m, P10 0.66 m, < 0.40 m 只有 3%
-        public static float Safety = 0.30f;
+        // 2026-12-14 改成 0.05: 炸彈實際碰撞範圍很小 (真人回放: 撞到的劍身離炸彈中心 6~10 cm, 5~15 cm 擦過沒撞到的很多),
+        // 0.30 會讓炸彈旁邊那格的方塊預揮 / 收勢被推開 (Armageddon Hard 炸彈 0.3 s 內: 預揮不足 27%, 真人 3%)
+        public static float Safety = 0.05f;
+        // 點塊選方向時用大的餘量: 選方向不會把揮刀推歪, 能從離炸彈遠的那一側揮就從那一側 (真人: 和炸彈反方向揮).
+        // 這裡只看預揮 / 收勢路上的一個點, 實際的弧線更大, 0.30 時 Armageddon E 57.4 s 劍尖從炸彈旁 12 cm 劃過
+        public static float DotBombSafety = 0.60f;
         public static bool PreferUp = true;      // 躲避時優先把劍舉起朝上 (真人 55~58%)
         // 模型有炸彈習慣時: 餘量按 "這個模型 / 作者參考值" 的 P10 距離差調整, 劍在上方的比例 >= 45% 才優先舉劍
         const float RefBombClearP10 = 0.69f;
         static Core.BombStyle BombStyleNow => ModelManager.Current?.style?.bombs;
-        public static float SafetyNow => BombStyleNow != null ? Mathf.Clamp(Safety + (BombStyleNow.clearP10 - RefBombClearP10), 0.15f, 0.60f) : Safety;
+        public static bool SafetyFromModel = false;   // 舊版: 按模型的炸彈距離 P10 調餘量 (那是結果不是餘量, 停用)
+        public static float SafetyNow => SafetyFromModel && BombStyleNow != null ? Mathf.Clamp(Safety + (BombStyleNow.clearP10 - RefBombClearP10), 0.15f, 0.60f) : Safety;
         public static bool PreferUpNow => BombStyleNow != null ? BombStyleNow.upShare >= 0.45f : PreferUp;
         public static float UpMargin = 0.30f;    // 朝上時額外要求的餘量 (最後的手臂動作會讓手移動, 規劃時的檢查不夠保守)
         public const float SaberStart = 0.30f;   // 劍身起點(離手腕)
@@ -1639,7 +1646,8 @@ namespace BotPlay
             }
             Configure(wrist, isLeft);
             float c = ClearanceConst(HumanModel.AimAt(isLeft, aimPoint), _poseCache, wrist, t0, t1);
-            return c >= SafetyNow ? 0f : Mathf.Clamp01(1f - c / SafetyNow);
+            float sf = Mathf.Max(SafetyNow, DotBombSafety);
+            return c >= sf ? 0f : Mathf.Clamp01(1f - c / sf);
         }
 
         static float ClearanceConst(Quaternion q, Bomb[] B, Vector3 wrist, float t0, float t1)
