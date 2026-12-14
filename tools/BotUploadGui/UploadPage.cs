@@ -11,8 +11,8 @@ using BotPlay.Core;
 namespace BotPlay.Tools
 {
     /// <summary>
-    /// 上傳分頁: 選資料夾 → 勾選 → 輸入 bot 帳號密碼 → 上傳.
-    /// 只記住帳號名稱和資料夾, 密碼不存檔.
+    /// 上傳分頁: 選資料夾 → 勾選 → 選 / 輸入 bot 帳號 → 上傳.
+    /// 帳號可以存好幾個 (Accounts: 密碼用 Windows 帳號加密存在這台電腦), 下拉選單切換; 和 BotWeb 共用.
     /// </summary>
     sealed class UploadPage : UserControl
     {
@@ -24,8 +24,10 @@ namespace BotPlay.Tools
         readonly Button _rescan = new Button { Text = "重新整理", AutoSize = true };
         readonly CheckBox _hideBad = new CheckBox { Text = "隱藏不能上傳的檔案", Checked = true, AutoSize = true };
         readonly ListView _list = new ListView { View = View.Details, CheckBoxes = true, FullRowSelect = true, Dock = DockStyle.Fill, HideSelection = false, ShowItemToolTips = true };
-        readonly TextBox _login = new TextBox { Width = 160 };
+        readonly ComboBox _login = new ComboBox { Width = 180, DropDownStyle = ComboBoxStyle.DropDown };
         readonly TextBox _password = new TextBox { Width = 160, UseSystemPasswordChar = true };
+        readonly CheckBox _remember = new CheckBox { Text = "記住", Checked = true, AutoSize = true, Margin = new Padding(6, 6, 3, 3) };
+        readonly Button _forget = new Button { Text = "刪除帳號", AutoSize = true };
         readonly Button _upload = new Button { Text = "上傳勾選的", AutoSize = true, Font = new Font("Microsoft JhengHei UI", 10f, FontStyle.Bold) };
         readonly Label _status = new Label { AutoSize = true, ForeColor = Color.DimGray, Text = "尚未登入" };
         readonly TextBox _log = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BackColor = SystemColors.Window };
@@ -58,6 +60,8 @@ namespace BotPlay.Tools
             acct.Controls.Add(_login);
             acct.Controls.Add(new Label { Text = "密碼:", AutoSize = true, Margin = new Padding(12, 7, 3, 3) });
             acct.Controls.Add(_password);
+            acct.Controls.Add(_remember);
+            acct.Controls.Add(_forget);
             acct.Controls.Add(_upload);
             _status.Margin = new Padding(12, 9, 3, 3);
             acct.Controls.Add(_status);
@@ -65,7 +69,7 @@ namespace BotPlay.Tools
             var hint = new Label
             {
                 Dock = DockStyle.Top, AutoSize = false, Height = 40, Padding = new Padding(10, 2, 10, 0), ForeColor = Color.DimGray,
-                Text = "只會列出 BotPlay 生成、而且 BeatLeader 收得下的回放。密碼不會存檔。\n" +
+                Text = "只會列出 BotPlay 生成、而且 BeatLeader 收得下的回放。勾「記住」的帳號密碼用 Windows 帳號加密存在這台電腦, 下拉選單切換 (和網頁版共用)。\n" +
                        "BeatLeader 每個 IP 每天只能登入失敗 10 次: 密碼錯了請先確認再試, 工具不會自動重試。"
             };
 
@@ -92,10 +96,36 @@ namespace BotPlay.Tools
             _list.ItemChecked += (s, e) => UpdateUploadButton();
             _upload.Click += async (s, e) => await UploadAsync();
 
+            _login.TextChanged += (s, e) => UpdatePasswordHint();
+            _forget.Click += (s, e) =>
+            {
+                string l = _login.Text.Trim();
+                if (!Accounts.Logins().Contains(l)) return;
+                if (MessageBox.Show(this, $"刪除存好的帳號 {l}？", "刪除帳號", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+                Accounts.Remove(l);
+                LoadAccounts();
+            };
+
             var st = AppSettings.Current;
-            _login.Text = st.Login ?? "";
+            LoadAccounts();
+            if (_login.Text.Length == 0) _login.Text = st.Login ?? "";
             _folder.Text = Directory.Exists(st.Folder) ? st.Folder : GameDirs.ReplayFolder(GameDirs.FindBeatSaber()) ?? "";
             Rescan();
+        }
+
+        void LoadAccounts()
+        {
+            _login.Items.Clear();
+            foreach (var l in Accounts.Logins()) _login.Items.Add(l);
+            _login.Text = Accounts.Selected ?? "";
+            UpdatePasswordHint();
+        }
+
+        void UpdatePasswordHint()
+        {
+            bool saved = Accounts.Logins().Contains(_login.Text.Trim());
+            _password.PlaceholderText = saved ? "(已存, 可留空)" : "";
+            _forget.Enabled = saved && !Busy;
         }
 
         public void SaveTo(AppSettings st) { st.Login = _login.Text.Trim(); st.Folder = _folder.Text.Trim(); }
@@ -187,8 +217,10 @@ namespace BotPlay.Tools
             if (items.Count == 0) { MessageBox.Show(this, "先在列表裡勾選要上傳的回放。", "上傳"); return; }
 
             string login = _login.Text.Trim();
+            string typed = _password.Text;
+            string password = typed.Length > 0 ? typed : Accounts.Password(login);
             bool needLogin = _session == null || !_session.LoggedIn || !string.Equals(_session.Login, login, StringComparison.Ordinal);
-            if (needLogin && (login.Length == 0 || _password.Text.Length == 0))
+            if (needLogin && (login.Length == 0 || string.IsNullOrEmpty(password)))
             {
                 MessageBox.Show(this, "請填 bot 帳號 (Developer Portal 上的 Login) 和密碼。", "上傳");
                 return;
@@ -204,7 +236,7 @@ namespace BotPlay.Tools
                     _status.Text = "登入中…";
                     Log($"登入 {login} …");
                     string err;
-                    try { err = await _session.LoginAsync(login, _password.Text); }
+                    try { err = await _session.LoginAsync(login, password); }
                     catch (Exception ex) { err = "連不上 BeatLeader: " + ex.Message; }
                     if (err != null)
                     {
@@ -213,7 +245,11 @@ namespace BotPlay.Tools
                         MessageBox.Show(this, err + "\n\n請確認帳號密碼再試。BeatLeader 每個 IP 每天只能失敗 10 次。", "登入失敗", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
+                    if (typed.Length > 0 && _remember.Checked) Accounts.Put(login, typed);
+                    else if (Accounts.Logins().Contains(login)) Accounts.Selected = login;
+                    password = null;
                     _password.Clear();   // 登入後就不需要了
+                    LoadAccounts(); _login.Text = login;
                     _status.Text = "已登入: " + login;
                     Log("登入成功.");
                     SaveTo(AppSettings.Current); AppSettings.Save();
@@ -253,7 +289,8 @@ namespace BotPlay.Tools
         void SetBusy(bool b)
         {
             Busy = b;
-            foreach (Control c in new Control[] { _browse, _addFiles, _rescan, _login, _password, _folder, _hideBad }) c.Enabled = !b;
+            foreach (Control c in new Control[] { _browse, _addFiles, _rescan, _login, _password, _remember, _folder, _hideBad }) c.Enabled = !b;
+            UpdatePasswordHint();
             UseWaitCursor = b;
             UpdateUploadButton();
         }
