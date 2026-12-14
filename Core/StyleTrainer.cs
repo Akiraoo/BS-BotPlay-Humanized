@@ -45,6 +45,7 @@ namespace BotPlay.Core
             public void Add(Frames fr, BsorReplay rep)
             {
                 AddDots(fr, rep);
+                AddArrows(rep);
                 if (string.IsNullOrEmpty(gameDir) || string.IsNullOrEmpty(rep.hash)) return;
                 var map = MapReader.Load(gameDir, rep.hash, rep.difficulty, string.IsNullOrEmpty(rep.mode) ? "Standard" : rep.mode);
                 if (map == null) return;
@@ -54,6 +55,41 @@ namespace BotPlay.Core
                 AddBombs(fr, map, yoff);
                 AddCuts(rep, map, yoff);
                 AddPace(fr, rep, map);
+            }
+
+            // ---------------- 有箭頭的方塊: 轉向時往少轉的方向歪多少 ----------------
+            static readonly float[] FlowTurns = { 45f, 90f, 135f };
+            static readonly float[] FlowGaps = { 0.08f, 0.2f, 0.3f, 0.45f, 0.8f };
+            const int MinFlowGroup = 40;
+            readonly List<double>[] flowDev = Enumerable.Range(0, 3 * 4).Select(_ => new List<double>()).ToArray();
+            int flowCount;
+
+            static double ArrowAngle(int cd)
+            {
+                switch (cd) { case 0: return 90; case 1: return -90; case 2: return 180; case 3: return 0; case 4: return 135; case 5: return 45; case 6: return -135; case 7: return -45; default: return double.NaN; }
+            }
+            static double Wrap(double a) { a = (a + 180) % 360; if (a < 0) a += 360; return a - 180; }
+
+            void AddArrows(BsorReplay rep)
+            {
+                if (rep.leftHanded || rep.HasSpeedModifier("FS", "SF", "SS")) return;
+                for (int h = 0; h < 2; h++)
+                {
+                    var seq = rep.notes.Where(n => n.type == 0 && n.Color == h && n.id / 10000 == 3).OrderBy(n => n.time).ToList();
+                    for (int j = 1; j < seq.Count; j++)
+                    {
+                        double a0 = ArrowAngle(seq[j - 1].CutDirection), a1 = ArrowAngle(seq[j].CutDirection);
+                        if (double.IsNaN(a0) || double.IsNaN(a1)) continue;
+                        double g = seq[j].time - seq[j - 1].time;
+                        int gi = -1; for (int k = 0; k + 1 < FlowGaps.Length; k++) if (g >= FlowGaps[k] && g < FlowGaps[k + 1]) gi = k;
+                        if (gi < 0) continue;
+                        double turn = Wrap(a1 - (a0 + 180));
+                        int ti = Array.IndexOf(FlowTurns, (float)Math.Round(Math.Abs(turn)));
+                        if (ti < 0) continue;
+                        flowDev[ti * 4 + gi].Add(-Math.Sign(turn) * seq[j].dirDev);
+                        flowCount++;
+                    }
+                }
             }
 
             // ---------------- 揮刀節奏 vs NJS ----------------
@@ -344,7 +380,19 @@ namespace BotPlay.Core
                     log?.Invoke($"揮刀節奏: {pace.Count} 張譜, NJS 每 +1 快 {(Math.Exp(st.pace.perNjs) - 1) * 100:F1}%, NJS {refNjs:F1} 時 {st.pace.speedAtRef:F0}°/s");
                 }
                 else log?.Invoke($"揮刀節奏樣本 {pace.Count} 張譜, 不夠 ({MinPaceMaps}) 或 NJS 範圍太窄, 用預設");
-                return st.dots == null && st.lean == null && st.duck == null && st.bombs == null && st.cuts == null && st.pace == null ? null : st;
+                if (flowCount >= MinCuts / 4)
+                {
+                    st.arrows = new ArrowFlowStyle
+                    {
+                        count = flowCount, turns = (float[])FlowTurns.Clone(), gapEdges = (float[])FlowGaps.Clone(), q = (float[])CutQ.Clone(),
+                        dev = flowDev.Select(l => l.Count >= MinFlowGroup ? Quantiles(l) : null).ToArray(),
+                    };
+                    int mid = Array.IndexOf(CutQ, 0.5f);
+                    string G(int ti) => string.Join("/", Enumerable.Range(0, 4).Select(gi => st.arrows.dev[ti * 4 + gi] == null ? "-" : st.arrows.dev[ti * 4 + gi][mid].ToString("0")));
+                    log?.Invoke($"箭頭轉向: {flowCount} 刀, 往少轉的方向歪 (中位, 間隔 <0.2/0.2~0.3/0.3~0.45/0.45~0.8 s) 轉 45° {G(0)}, 90° {G(1)}, 135° {G(2)}°");
+                }
+                else log?.Invoke($"箭頭轉向樣本 {flowCount} 刀, 不夠 ({MinCuts / 4}), 照箭頭揮");
+                return st.dots == null && st.lean == null && st.duck == null && st.bombs == null && st.cuts == null && st.pace == null && st.arrows == null ? null : st;
             }
 
             static string Fmt(float[] a) => "[" + string.Join(", ", a.Select(x => x.ToString("0.##"))) + "]";

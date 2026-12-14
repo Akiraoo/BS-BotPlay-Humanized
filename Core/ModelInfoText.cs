@@ -76,6 +76,10 @@ namespace BotPlay.Core
             var sw = st?.sway;
             L.Add("頭部晃動: " + (sw?.explained == null || sw.explained.Length < 6 ? "沒有 (訓練器 v6 以前), 用內建的小幅度晃動" :
                 $"{sw.replays} 份 · 跟著揮刀的比例 左右 {F(sw.explained[0] * 100, "0")}% / 上下 {F(sw.explained[1] * 100, "0")}% / 前後 {F(sw.explained[2] * 100, "0")}% / 轉頭 {F(sw.explained[3] * 100, "0")}%"));
+            var af = st?.arrows;
+            float AfMid(int ti, int gi) => af?.dev != null && ti * 4 + gi < af.dev.Length && af.dev[ti * 4 + gi] != null && af.q != null ? new CutStyle { q = af.q }.Sample(af.dev[ti * 4 + gi], 0.5f) : float.NaN;
+            L.Add("箭頭轉向: " + (af == null ? "沒有 (訓練器 v7 以前), 照箭頭揮" :
+                $"{af.count} 刀 · 轉 90° 時往少轉的方向歪 中位 {F(AfMid(1, 0), "0")}° (間隔 <0.2 s) ~ {F(AfMid(1, 3), "0")}° (0.45~0.8 s)"));
             var jt = st?.jitter;
             L.Add("手部抖動: " + (jt?.posSpeed == null || jt.rotSpeed == null || jt.posSpeed.Length < 2 || jt.rotRms == null || jt.rotRms.Length < 6 ? "沒有 (訓練器 v6 以前), 不加" :
                 $"{jt.replays} 份 · 1 m/s 時抖 {F((JitterStyle.Lookup(jt.posSpeed[0], jt.posRms[0], 1f) + JitterStyle.Lookup(jt.posSpeed[1], jt.posRms[1], 1f)) / 2, "0.00")} mm · 1000°/s 時轉 {F((JitterStyle.Lookup(jt.rotSpeed[0], jt.rotRms[0], 1000f) + JitterStyle.Lookup(jt.rotSpeed[1], jt.rotRms[3], 1000f)) / 2, "0.00")}°"));

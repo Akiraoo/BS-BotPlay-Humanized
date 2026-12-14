@@ -188,24 +188,65 @@ namespace BotPlay
         public static float HeadTiltPenCost = 1500f;  // 選歪法時, 穿頭 1 cm 算多轉 15°   // 劍身離頭心比 MotionGenerator.HeadClear 還近這麼多 (米) 才歪
         public static bool HeadTilt = true;        // debug: false = 不歪 (舊版)
 
+        /// <summary>
+        /// 箭頭轉向: 和上一刀比要轉向時, 實際揮的方向往"少轉"那邊歪 (遊戲 ±60° 內都算切對). 真人轉 90° 間隔 0.2 s 時中位歪 16°, 前 10% 歪 40° 以上;
+        /// 照箭頭正方向揮的話, 預揮要先舉到正對面, tech 譜會繞一大圈 (Zombies E+ 左手 ↑ 接 ←: 真人兩刀間劍轉 130°, 生成器 296°).
+        /// 歪多少照模型的 style.arrows 抽樣 (同一個分位在同一張譜固定), 舊模型沒有就照箭頭揮.
+        /// </summary>
+        public static bool ArrowFlow = true;
+        public static float ArrowFlowScale = 1f;
+        public static float ArrowFlowMax = 30f;     // 最多歪這麼多 (平滑 / 手臂動作還會再多偏 10~20°, 試過 40: 實際偏到 51°, 太接近 60° 的判定)
+
+        static float[] PlanArrowFlow(List<NoteData> notes, List<NoteData> bombs, Vector3 wristPos, bool isLeft)
+        {
+            var af = ArrowFlow ? ModelManager.Current?.style?.arrows : null;
+            if (af == null) return null;
+            var sorted = PlanDirections(notes, bombs, wristPos, isLeft, false, out var dir, out var chained);
+            int n = sorted.Count;
+            var tilt = new float[n];
+            var rng = new System.Random(unchecked(n * 31 + (isLeft ? 7 : 13)));
+            bool any = false;
+            for (int i = 1; i < n; i++)
+            {
+                float u = (float)rng.NextDouble();
+                if (chained[i] || !HasDirection(sorted[i])) continue;
+                // 一刀切好幾顆 (疊塊 / 滑塊) 不歪: 方塊沿著箭頭排成一線, 歪了切面就碰不到後面那幾顆 (APT E+ 離中心 20~30 cm)
+                if (i + 1 < n && chained[i + 1]) continue;
+                float gap = sorted[i].time - sorted[i - 1].time;
+                Vector3 a = -dir[i - 1], b = dir[i];
+                a.z = 0f; b.z = 0f;
+                if (a.sqrMagnitude < 1e-6f || b.sqrMagnitude < 1e-6f) continue;
+                float turn = Mathf.Atan2(a.x * b.y - a.y * b.x, a.x * b.x + a.y * b.y) * Mathf.Rad2Deg;   // a -> b 的有號角 (逆時針為正)
+                float dev = af.Sample(Mathf.Abs(turn), gap, u);
+                if (float.IsNaN(dev) || Mathf.Abs(turn) < 22.5f) continue;
+                // 往多轉那邊歪的不照做 (真人那種多半是下一刀的關係, 生成器照做只會繞更大圈)
+                dev = Mathf.Clamp(dev * ArrowFlowScale, 0f, ArrowFlowMax);
+                // 正 = 往上一刀反方向 (a) 轉: turn 是 a -> b 的有號角, 所以往回轉 -sign(turn)
+                tilt[i] = -Mathf.Sign(turn) * dev;
+                any = true;
+            }
+            return any ? tilt : null;
+        }
+
         public static List<NoteSwingData> PlanSwings(List<NoteData> notes, List<NoteData> bombs, Vector3 wristPos, bool isLeft, bool noArrows = false)
         {
-            var res = PlanSwingsCore(notes, bombs, wristPos, isLeft, noArrows, null, out var pen, out _, out var sorted);
+            var flow = noArrows ? null : PlanArrowFlow(notes, bombs, wristPos, isLeft);
+            var res = PlanSwingsCore(notes, bombs, wristPos, isLeft, noArrows, flow, out var pen, out _, out var sorted);
             if (!HeadTilt || noArrows || pen == null) return res;
             int n = pen.Length;
             var cand = new List<int>();
             for (int i = 0; i < n; i++) if (pen[i] > HeadTiltPen && HasDirection(sorted[i])) cand.Add(i);
             if (cand.Count == 0) return res;
 
-            var best = new float[n];
+            var best = flow != null ? (float[])flow.Clone() : new float[n];
             var bestPen = (float[])pen.Clone();
             var bestTravel = new float[n];
             for (int i = 0; i < n; i++) bestTravel[i] = float.MaxValue;
             foreach (float ang in HeadTiltAngles)
                 foreach (float sgn in new[] { 1f, -1f })
                 {
-                    var tilt = new float[n];
-                    foreach (int i in cand) tilt[i] = sgn * ang;
+                    var tilt = flow != null ? (float[])flow.Clone() : new float[n];
+                    foreach (int i in cand) tilt[i] = (flow != null ? flow[i] : 0f) + sgn * ang;
                     PlanSwingsCore(notes, bombs, wristPos, isLeft, noArrows, tilt, out var p2, out var tr2, out _);
                     // 只採用歪完幾乎不穿頭的 (只穿淺一點的反而會多一次扭); 其中挑 預揮轉的角度 + 穿頭代價 最小的 (從同一側回來, 不從背後繞)
                     foreach (int i in cand)
@@ -215,7 +256,7 @@ namespace BotPlay
                     }
                 }
             bool any = false;
-            foreach (int i in cand) if (best[i] != 0f) { any = true; Plugin.Log?.Debug($"[HeadTilt] {(isLeft ? "L" : "R")} t={sorted[i].time:F2} 歪 {best[i]:F0}° 穿頭 {pen[i]:F2} -> {bestPen[i]:F2} m"); }
+            foreach (int i in cand) if (best[i] != (flow != null ? flow[i] : 0f)) { any = true; Plugin.Log?.Debug($"[HeadTilt] {(isLeft ? "L" : "R")} t={sorted[i].time:F2} 歪 {best[i]:F0}° 穿頭 {pen[i]:F2} -> {bestPen[i]:F2} m"); }
             return any ? PlanSwingsCore(notes, bombs, wristPos, isLeft, noArrows, best, out _, out _, out _) : res;
         }
 
@@ -385,6 +426,11 @@ namespace BotPlay
             // 進出的劍速只有 6~10 m/s; 套一般的預揮 / 收勢模板會在頭尾猛甩一下 (30~40 m/s). 頭尾的幅度縮小
             // (一般的鏈條也是好幾個方塊一刀, 但那是 1 個鏈條頭 + 切片, 真人照樣大力揮: 只數普通方塊)
             float Amp(int k) => IsStrip(notes, strokes[k][0], strokes[k][1]) ? StripSwingAmp : 1f;
+            // 收勢縮小 (PostScale), 但下排往上揮不動: 那一刀自己的收勢, 和接到它之前那一刀的收勢 (往下壓到底才有足夠的預揮)
+            bool LowUp(int i) => (int)notes[i].noteLineLayer == 0 && dir[i].y > 0.5f;
+            var postScale = new float[m];
+            for (int k = 0; k < m; k++)
+                postScale[k] = LowUp(strokes[k][1]) || (k + 1 < m && LowUp(strokes[k + 1][0])) ? 1f : PostScale;
             void PreAB(int k, float t, out float a, out float b)
             {
                 int i = strokes[k][0];
@@ -395,7 +441,7 @@ namespace BotPlay
             {
                 int i = strokes[k][1];
                 SwingTemplates.Eval(relNext[k], SwingTemplates.DirClass(dir[i]), gapNext[k], t - sEnd[k], out a, out b);
-                float g = Amp(k); a *= g * postGain[k]; b *= g;
+                float g = Amp(k); a *= g * postGain[k] * postScale[k]; b *= g;
             }
             // 預揮視窗: 從最遠點再往前留一點準備時間
             float PreWindow(int k) => Mathf.Min(0.75f, SwingTemplates.PreExtremeLead(relPrev[k], SwingTemplates.DirClass(dir[strokes[k][0]]), gapPrev[k]) / preScale[k] + 0.15f);
@@ -747,6 +793,9 @@ namespace BotPlay
         public static float StripSwingAmp = 0.3f;
         public static bool AmpFloor = true;
         public static float FloorPreAngle = 115f;    // 預揮至少這麼大 (計分要 100°, 之後的平滑會吃掉一些)
+        // 收勢模板的角度縮放. 模板照原樣時收勢約 120°, 真人約 76°: tech 轉向時劍甩過頭頂往後指, 下一刀只能從後面繞回來
+        // (Zombies E+ 左手 ↑ 接 ←: 真人兩刀間轉 181°, 生成器 349°). 0.75: 繞圈大致消失, 分數少 0.3~0.5%; 0.6 少 0.7~1.2%
+        public static float PostScale = 0.75f;
         public static float FloorPostAngle = 115f;   // 來回揮時收勢就是下一刀的預揮, 一樣大
         public static float MaxFastSpeed = 4500f;    // 放大後半個間隔內的平均角速度上限 (度/秒); 世界前幾名在 16 NPS 的段落峰值約 6000
         public static float MaxAmpGain = 2.2f;

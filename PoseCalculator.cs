@@ -22,6 +22,7 @@ namespace BotPlay
         public readonly float[] hitTimes;
         public readonly Vector3[] hitTargets;   // 和 hitTimes 一一對應: 方塊中心
         public readonly int[] hitDirs;          // 和 hitTimes 一一對應: 切割方向 (反手扭轉用)
+        public readonly Vector3[] hitSwingDirs; // 和 hitTimes 一一對應: 規劃的揮動方向 (命中前後壓平刀路用)
         public readonly float[] bombTimes;
         public readonly float seed;
         public Vector3 limitSide; public float limitT = float.MinValue;   // 限位往哪一側拉的狀態 (RawForward 按時間順序逐幀呼叫)
@@ -41,7 +42,8 @@ namespace BotPlay
             hitTimes = new float[n];
             hitTargets = new Vector3[n];
             hitDirs = new int[n];
-            for (int i = 0; i < n; i++) { hitTimes[i] = swings[i].time; hitTargets[i] = swings[i].target; hitDirs[i] = swings[i].cutDirection; }
+            hitSwingDirs = new Vector3[n];
+            for (int i = 0; i < n; i++) { hitTimes[i] = swings[i].time; hitTargets[i] = swings[i].target; hitDirs[i] = swings[i].cutDirection; hitSwingDirs[i] = swings[i].swingDir; }
             // swings 本來就按時間排好序
 
             // 連成一刀的長串 (StripMinNotes 個以上: Noodle 的長條、長鏈條) 照 chain 處理: 只有第一個方塊做一次手臂動作,
@@ -335,8 +337,16 @@ namespace BotPlay
         public static float ArmSmoothSigma = 0.050f; // 手臂(位置)跟隨劍指向的延遲: 手臂比手腕重, 快速甩劍主要是手腕在動
         public const float HitPinWindow = 0.040f;   // 命中前後這麼長時間內把劍拉回精確對準方塊
         public static float PinHoldBefore = 0f, PinHoldAfter = 0f;   // 平頂對準的範圍 (秒); 0, 0 = 只在命中瞬間. 試過 25 ms / 8 ms: 伺服器預測沒有變好
-        public static bool PlaneHold = false;    // 命中前後把刀路壓平. 試過: 伺服器預測沒有變好
-        public static bool ContactLead = false;  // 對準碰到碰撞框時的方塊位置. 試過: 伺服器預測反而變差 (準度 14.56 -> 14.02)
+        public static bool PlaneHold = false;    // 命中前後把刀路壓平 (平面用軌跡自己的走向). 試過: 伺服器預測沒有變好
+        // 命中前後把刀路壓進規劃好的揮刀平面 (過方塊中心、沿規劃的揮動方向). 收勢縮小後, 從上一刀接過來的路比較彎,
+        // 伺服器取切面的那一幀 (命中前 4~12 ms) 刀面還在轉 5~17°, 下排往下切離中心 5~8 cm (Payphone E)
+        public static bool PlanePin = true;
+        // 對準碰到碰撞框時的方塊位置 (遊戲取切面的是劍第一次碰到碰撞框的那一幀, 方塊那時還比較遠;
+        // 方塊在兩側時刀面不平行方塊飛來的方向, 早一幀 (144 Hz 7 ms) 就差 5~8 cm).
+        // 提前量用 AimContactK / 劍速 (伺服器碰撞的估計是 CutScorer.ContactK 0.19, 但瞄準用小一點最好: 伺服器是逐幀找第一次碰到的那一幀).
+        // 9 張譜伺服器預測準度平均 (Armageddon 有炸彈的問題, 不列入): 0 -> 14.11, 0.04 -> 14.40, 0.07 -> 14.46, 0.10 -> 14.40, 0.14 -> 14.17, 0.19 -> 13.77
+        public static bool ContactLead = true;
+        public static float AimContactK = 0.07f;
         public const int AimIterations = 3;         // 手臂位置 <-> 命中對準 的迭代次數 (多算幾次換更準的軌跡)
 
         /// <summary>
@@ -437,14 +447,17 @@ namespace BotPlay
                         // 遊戲在劍碰到碰撞框時就判定 (比中心通過早 K / 劍速, 伺服器重算 115 E+ 量到 K ≈ 0.19 m),
                         // 那時方塊還在比較遠的地方: 對準那時候的位置, 切面才會通過中心
                         float ang = Vector3.Angle(q[i0 - 1] * Vector3.forward, q[i0 + 2] * Vector3.forward) * Mathf.Deg2Rad / (3f * sdt);
-                        float lead = CutScorer.ContactLead(ang * CutScorer.TipDistance);
+                        float lead = Mathf.Clamp(AimContactK / Mathf.Max(1f, ang * CutScorer.TipDistance), 0f, CutScorer.ContactMax);
                         aimAt += Vector3.forward * (BombAvoider.BombSpeed * lead);
                     }
                     Vector3 exactF = (aimAt - w).normalized;
                     // 命中前後把指向壓進 "過方塊中心、沿揮刀方向" 的平面, 讓這段刀路是一片平面 (遊戲取的是碰到碰撞框那一幀的切面)
-                    if (PlaneHold && i0 >= 1 && i0 + 2 < ns)
+                    if ((PlaneHold || PlanePin) && i0 >= 1 && i0 + 2 < ns)
                     {
                         Vector3 tan = (q[i0 + 2] * Vector3.forward) - (q[i0 - 1] * Vector3.forward);
+                        if (PlanePin && ctx.hitSwingDirs != null && h < ctx.hitSwingDirs.Length && ctx.hitSwingDirs[h].sqrMagnitude > 1e-6f
+                            && Vector3.Dot(ctx.hitSwingDirs[h], tan) > 0f)
+                            tan = ctx.hitSwingDirs[h];
                         tan -= exactF * Vector3.Dot(tan, exactF);
                         if (tan.sqrMagnitude > 1e-8f)
                         {

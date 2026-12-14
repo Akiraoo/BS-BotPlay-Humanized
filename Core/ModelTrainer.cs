@@ -37,10 +37,11 @@ namespace BotPlay.Core
         ///   v4  個人習慣 style (點塊角度, 側閃, 下蹲, 炸彈間距); 不再用惡搞譜訓練
         ///   v5  切擊習慣 style.cuts (切的時候方塊的深度 = 提早多少切, 切面偏離方塊中心多少); 生成的分數改成照軌跡算
         ///   v6  頭部晃動 style.sway (跟著揮刀晃 + 自己的小晃動), 手部細小抖動 style.jitter
+        ///   v7  箭頭轉向 style.arrows (轉向時實際揮的方向往少轉的那邊歪多少)
         /// 舊模型 meta.trainer 是 "AutoPlay-trainer/1" (改名前, 對應 v1~v4 都有可能, 看有沒有 style / arm 區塊).
         /// </summary>
-        public const int TrainerRevision = 6;
-        public const string TrainerVersion = "BotPlay-trainer v6";
+        public const int TrainerRevision = 7;
+        public const string TrainerVersion = "BotPlay-trainer v7";
 
         // ---- 和 Python 版一致的常量 ----
         const double MergeGap = 0.06;                                    // 0.06s 內的切塊算同一刀

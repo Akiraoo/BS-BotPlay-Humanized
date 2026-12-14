@@ -179,6 +179,7 @@ namespace BotPlay.Core
         public PaceStyle pace;
         public SwayStyle sway;       // 頭跟著揮刀晃 + 自己的小晃動 (訓練器 v6)
         public JitterStyle jitter;   // 手的細小抖動 (訓練器 v6)
+        public ArrowFlowStyle arrows; // 有箭頭的方塊轉向時往少轉的方向歪多少 (訓練器 v7)
     }
 
     /// <summary>
@@ -203,6 +204,38 @@ namespace BotPlay.Core
     /// 手的細小抖動 (lo~hi Hz): 每個軸的均方根隨速度變化, 用查表 (速度遞增, 中間線性內插, 兩端取端點).
     /// 位置: 毫米, 速度 = 手柄速度 (米/秒). 旋轉: 度 (繞手柄自己的 x y z 軸), 速度 = 角速度 (度/秒).
     /// </summary>
+    /// <summary>
+    /// 有箭頭的方塊: 和上一刀比要轉向時 (上一刀反過來的方向 -> 這一刀的箭頭), 實際揮的方向往"少轉"那邊歪多少 (度, 正 = 少轉).
+    /// 按 轉向角度 (turns) x 和上一刀的間隔 (gapEdges) 分組, 每組存分位點 (q 和 CutStyle 一樣); 樣本不夠的組是 null.
+    /// </summary>
+    public sealed class ArrowFlowStyle
+    {
+        public int count;
+        public float[] turns;        // 45 / 90 / 135
+        public float[] gapEdges;     // 秒, 長度 = 間隔組數 + 1
+        public float[] q;
+        public float[][] dev;        // [轉向組 * 間隔組數 + 間隔組]
+
+        /// <summary>轉向 turnAbs 度、間隔 gap 秒的那一組, 在分位 u 的值; 沒有這一組 (樣本不夠 / 範圍外) 回傳 NaN</summary>
+        public float Sample(float turnAbs, float gap, float u)
+        {
+            if (turns == null || gapEdges == null || dev == null || q == null) return float.NaN;
+            int ng = gapEdges.Length - 1, gi = -1, ti = -1;
+            for (int k = 0; k < ng; k++) if (gap >= gapEdges[k] && gap < gapEdges[k + 1]) gi = k;
+            float best = 22.5f;
+            for (int k = 0; k < turns.Length; k++) { float d = Math.Abs(turnAbs - turns[k]); if (d < best) { best = d; ti = k; } }
+            if (gi < 0 || ti < 0 || ti * ng + gi >= dev.Length) return float.NaN;
+            var t = dev[ti * ng + gi];
+            if (t == null || t.Length != q.Length) return float.NaN;
+            if (u <= q[0]) return t[0];
+            int n = q.Length;
+            if (u >= q[n - 1]) return t[n - 1];
+            int i = 1; while (i < n - 1 && q[i] < u) i++;
+            float w = (u - q[i - 1]) / Math.Max(1e-6f, q[i] - q[i - 1]);
+            return t[i - 1] + (t[i] - t[i - 1]) * w;
+        }
+    }
+
     public sealed class JitterStyle
     {
         public int replays;

@@ -34,6 +34,7 @@ namespace BotPlay.Core
         public int type;      // 0 good, 1 bad, 2 miss, 3 bomb
         public int saberType; // 只有 good/bad 有, 其餘 -1
         public float timeDev;     // 提早切為正 (秒): eventTime = 方塊時間 - timeDev
+        public float dirDev;      // 揮動方向偏離箭頭的角度 (度, 有正負; 遊戲 ±60° 內算切對)
         public float cutX, cutY, cutZ;        // 切點 (世界座標)
         public float normX, normY, normZ;     // 切面法線
         public float cutDist;                 // 方塊中心到切面的距離 (米)
@@ -81,7 +82,7 @@ namespace BotPlay.Core
                         r.ReadSingle();            // saberSpeed
                         r.ReadBytes(12);           // saberDir
                         note.saberType = r.ReadInt32();
-                        note.timeDev = r.ReadSingle(); r.ReadSingle();          // timeDeviation, cutDirDeviation
+                        note.timeDev = r.ReadSingle(); note.dirDev = r.ReadSingle();   // timeDeviation, cutDirDeviation
                         note.cutX = r.ReadSingle(); note.cutY = r.ReadSingle(); note.cutZ = r.ReadSingle();
                         note.normX = r.ReadSingle(); note.normY = r.ReadSingle(); note.normZ = r.ReadSingle();
                         note.cutDist = r.ReadSingle();

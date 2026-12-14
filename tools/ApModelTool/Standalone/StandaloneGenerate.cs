@@ -36,13 +36,20 @@ namespace BotPlay.Tools
             string ph = opt(a, "--pin-hold", null); if (ph != null) { var v = ph.Split(','); PoseCalculator.PinHoldBefore = float.Parse(v[0], System.Globalization.CultureInfo.InvariantCulture); PoseCalculator.PinHoldAfter = float.Parse(v[1], System.Globalization.CultureInfo.InvariantCulture); }   // debug: 0,0 = 舊版
             string nz = opt(a, "--note-z0", null); if (nz != null) NoteSwingPlanner.NoteZ0 = float.Parse(nz, System.Globalization.CultureInfo.InvariantCulture);   // debug: 0.72 = 舊版
             string ny = opt(a, "--note-y", null); if (ny != null) BotPlayMath.NoteYAdjust = float.Parse(ny, System.Globalization.CultureInfo.InvariantCulture);   // debug: 0 = 舊版
-            if (a.Contains("--no-contact-lead")) PoseCalculator.ContactLead = false;   // debug: 對準方塊中心通過的時刻 (舊版)
+            if (a.Contains("--no-contact-lead")) PoseCalculator.ContactLead = false;
+            if (a.Contains("--contact-lead")) PoseCalculator.ContactLead = true;   // debug
+            { var cl = opt(a, "--aim-contact-k", null); if (cl != null) PoseCalculator.AimContactK = float.Parse(cl, System.Globalization.CultureInfo.InvariantCulture); }   // debug: 瞄準碰撞時刻的提前量常數   // debug: 對準方塊中心通過的時刻 (舊版)
             if (a.Contains("--old-scorer")) CutScorer.GameStylePlane = false;   // debug: 本機計分用命中瞬間的切面 (舊版)
+            { var ps = opt(a, "--post-scale", null); if (ps != null) NoteSwingPlanner.PostScale = float.Parse(ps, System.Globalization.CultureInfo.InvariantCulture); }   // debug: 收勢幅度縮放
+            if (a.Contains("--no-arrow-flow")) NoteSwingPlanner.ArrowFlow = false;   // debug: 箭頭照正方向揮 (舊版)
+            { var af = opt(a, "--arrow-flow-scale", null); if (af != null) NoteSwingPlanner.ArrowFlowScale = float.Parse(af, System.Globalization.CultureInfo.InvariantCulture); }
             if (a.Contains("--no-sway")) MotionGenerator.UseSway = false;       // debug: 不用模型學到的頭部晃動 (用內建的小晃動)
             if (a.Contains("--no-jitter")) MotionGenerator.UseJitter = false;   // debug: 不加手部細小抖動
             { var jh = opt(a, "--jitter-hit", null); if (jh != null) { var p = jh.Split(','); MotionGenerator.JitterHitClear = float.Parse(p[0], System.Globalization.CultureInfo.InvariantCulture); MotionGenerator.JitterHitFade = float.Parse(p[1], System.Globalization.CultureInfo.InvariantCulture); } }   // debug: 命中前後不抖的範圍 (秒)
             { var jg = opt(a, "--jitter-gain", null); if (jg != null) MotionGenerator.JitterRotGain = float.Parse(jg, System.Globalization.CultureInfo.InvariantCulture); }   // debug: 轉動抖動校正倍率
-            if (a.Contains("--no-plane-hold")) PoseCalculator.PlaneHold = false;   // debug: 命中前後不壓平刀路 (舊版)
+            if (a.Contains("--no-plane-hold")) PoseCalculator.PlaneHold = false;
+            if (a.Contains("--plane-hold")) PoseCalculator.PlaneHold = true;   // debug
+            if (a.Contains("--no-plane-pin")) PoseCalculator.PlanePin = false;   // debug: 命中前後不壓進規劃的揮刀平面   // debug: 命中前後不壓平刀路 (舊版)
             if (a.Contains("--no-amp-floor")) NoteSwingPlanner.AmpFloor = false;   // debug: 快速來回揮不放大幅度 (舊版)
             if (a.Contains("--no-pace")) SwingTemplates.PaceByNjs = false;   // debug: 不按 NJS 調整揮刀節奏 (舊版)
             string mtw = opt(a, "--max-twist", null); if (mtw != null) PoseCalculator.MaxTwistInWindow = float.Parse(mtw, System.Globalization.CultureInfo.InvariantCulture);   // debug: 0.6 秒內最多扭轉 (大數字 = 舊版)
