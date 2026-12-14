@@ -18,6 +18,7 @@
   <!-- 和模組共用的生成器 (揮刀規劃 / 頭 / 手 / 人體模型), 遊戲內外是同一份程式 -->
   <ItemGroup>
     <Compile Include="..\..\MotionGenerator.cs" Link="Generator\MotionGenerator.cs" />
+    <Compile Include="..\..\GameRules.cs" Link="Generator\GameRules.cs" />
     <Compile Include="..\..\NoteSwingPlanner.cs" Link="Generator\NoteSwingPlanner.cs" />
     <Compile Include="..\..\PoseCalculator.cs" Link="Generator\PoseCalculator.cs" />
     <Compile Include="..\..\HumanModel.cs" Link="Generator\HumanModel.cs" />

@@ -186,6 +186,15 @@ namespace BotPlay
                 ApplyJitter(m.leftPos, m.leftRot, leftCtx.hitTimes, jit, 0, m.t0, dt, rng);
                 ApplyJitter(m.rightPos, m.rightRot, rightCtx.hitTimes, jit, 1, m.t0, dt, rng);
             }
+
+            // 最後一道: 照遊戲本體的判定 (劍掃過的區域 vs 半徑 0.18 的炸彈, 只到 note.time) 檢查, 太近就把劍轉開.
+            // 前面的躲避用的是自己的近似 (手腕 + 1.6 m 劍、炸彈深度 0.72、飛過去之後也算), 和遊戲有出入 (Myths E+ 221.15 s 撞到)
+            if (bombs != null && bombs.Count > 0)
+            {
+                var (bh, bp) = GameRules.AvoidBombs(m, bombs, njs, rt);
+                GameRules.CountBombHits(m, bombs, njs, rt, GameRules.BombRadius, out float bmin);
+                Plugin.Log?.Info($"[GameRules] 炸彈 (遊戲判定): 推開 {bp} 次, 仍會撞 {bh}, 最近 {bmin * 100f:F0} cm");
+            }
             return m;
         }
 

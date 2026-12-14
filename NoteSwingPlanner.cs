@@ -187,6 +187,9 @@ namespace BotPlay
         public static float HeadTiltClean = 0.04f;    // 歪完要穿頭不超過這個才採用 (剩下的交給 MotionGenerator 躲頭輕輕推開)
         public static float HeadTiltPenCost = 1500f;  // 選歪法時, 穿頭 1 cm 算多轉 15°   // 劍身離頭心比 MotionGenerator.HeadClear 還近這麼多 (米) 才歪
         public static bool HeadTilt = true;        // debug: false = 不歪 (舊版)
+        // 箭頭轉向 + 躲頭加起來最多歪幾度: 遊戲容許 ±60°, 留 20° 給手臂動作 / 抖動
+        // (Myths E+ 27.40 s: 轉向 30° + 躲頭 40° = 70°, 伺服器判切錯)
+        public static float MaxTotalTilt = 40f;
 
         /// <summary>
         /// 箭頭轉向: 和上一刀比要轉向時, 實際揮的方向往"少轉"那邊歪 (遊戲 ±60° 內都算切對). 真人轉 90° 間隔 0.2 s 時中位歪 16°, 前 10% 歪 40° 以上;
@@ -246,7 +249,7 @@ namespace BotPlay
                 foreach (float sgn in new[] { 1f, -1f })
                 {
                     var tilt = flow != null ? (float[])flow.Clone() : new float[n];
-                    foreach (int i in cand) tilt[i] = (flow != null ? flow[i] : 0f) + sgn * ang;
+                    foreach (int i in cand) tilt[i] = Mathf.Clamp((flow != null ? flow[i] : 0f) + sgn * ang, -MaxTotalTilt, MaxTotalTilt);
                     PlanSwingsCore(notes, bombs, wristPos, isLeft, noArrows, tilt, out var p2, out var tr2, out _);
                     // 只採用歪完幾乎不穿頭的 (只穿淺一點的反而會多一次扭); 其中挑 預揮轉的角度 + 穿頭代價 最小的 (從同一側回來, 不從背後繞)
                     foreach (int i in cand)
