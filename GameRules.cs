@@ -29,6 +29,70 @@ namespace BotPlay
             return i >= 2 ? a[2] : a[i] + (a[i + 1] - a[i]) * u;
         }
 
+        // ================= 整排炸彈 = 一面牆 =================
+        // 下排 / 上排同一時間連續 >= 3 顆炸彈是提示 (下排: 劍舉到上面, 像炸彈重置; 上排: 劍放到下面), 真人不會從炸彈中間或外側穿過.
+        // 自己 224 份回放: 下排 1552 組, 劍身經過炸彈那一面時在 "牆裡" (炸彈中心以上 25 cm 內或更下面) 只有 1%; 生成器原本 18%
+        // (劍往下伸, 從一排炸彈底下鑽過去). 做法: 加假的炸彈把相鄰炸彈中間和牆外側 (下排的下面 / 上排的上面) 補滿,
+        // 只給躲避規劃用 (BombAvoider / 推開), 遊戲判定 (CountBombHits / 最後一道推開) 照樣只看真的炸彈.
+        public static bool BombWalls = true;
+        public static int WallMinRun = 3;
+        public static float[] WallOuter = { 0.6f, 1.2f };   // 牆外側補幾層 (格), 下排 -0.6 / -1.2 格 = 離地約 0.4 / 0.1 m
+
+        public static List<NoteData> WithWalls(List<NoteData> bombs, List<NoteData> notes, out int walls)
+        {
+            walls = 0;
+            if (!BombWalls || bombs == null || bombs.Count < WallMinRun) return bombs;
+            var res = new List<NoteData>(bombs);
+            var sorted = new List<NoteData>(bombs); sorted.Sort((a, b) => a.time.CompareTo(b.time));
+            int i = 0;
+            while (i < sorted.Count)
+            {
+                int j = i;
+                while (j + 1 < sorted.Count && sorted[j + 1].time - sorted[i].time < 0.005f) j++;
+                float t = sorted[i].time;
+                foreach (int layer in new[] { 0, 2 })
+                {
+                    var xs = new SortedSet<int>(); NoteData proto = null;
+                    for (int k = i; k <= j; k++)
+                    {
+                        var b = sorted[k];
+                        if (BotPlayMath.NoteCoords.ContainsKey(b) || (int)b.noteLineLayer != layer || b.lineIndex < 0 || b.lineIndex > 3) continue;
+                        xs.Add(b.lineIndex); proto = b;
+                    }
+                    if (xs.Count < WallMinRun) continue;
+                    var xl = new List<int>(xs);
+                    for (int a = 0; a < xl.Count;)
+                    {
+                        int e = a; while (e + 1 < xl.Count && xl[e + 1] == xl[e] + 1) e++;
+                        int x0 = xl[a], x1 = xl[e]; a = e + 1;
+                        if (x1 - x0 + 1 < WallMinRun) continue;
+                        // 同一時間同一排有方塊 (要從這排切): 不當成牆
+                        bool note = false;
+                        if (notes != null) foreach (var n in notes)
+                            if (Mathf.Abs(n.time - t) < 0.005f && (int)n.noteLineLayer == layer && n.lineIndex >= x0 - 1 && n.lineIndex <= x1 + 1) { note = true; break; }
+                        if (note) continue;
+                        walls++;
+                        float dir = layer == 0 ? -1f : 1f;
+                        for (float x = x0; x <= x1 + 0.01f; x += 0.5f)
+                        {
+                            if (x != Mathf.Floor(x)) res.Add(Virtual(proto, x, layer));
+                            foreach (float o in WallOuter) res.Add(Virtual(proto, x, layer + dir * o));
+                        }
+                    }
+                }
+                i = j + 1;
+            }
+            res.Sort((a, b) => a.time.CompareTo(b.time));
+            return res;
+        }
+
+        static NoteData Virtual(NoteData proto, float x, float y)
+        {
+            var v = proto.CopyWith();
+            BotPlayMath.NoteCoords[v] = new Vector2(x - 2f, y);   // NoteGrid 會 +2
+            return v;
+        }
+
         /// <summary>方塊 / 炸彈在歌曲時間 t 的位置 (njs: 方塊速度, hj: 半跳時間 = 反應時間)</summary>
         public static Vector3 ObjectPos(NoteData n, float t, float njs, float hj)
         {

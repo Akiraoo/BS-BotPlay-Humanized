@@ -53,6 +53,7 @@ namespace BotPlay.Tools
             if (a.Contains("--no-amp-floor")) NoteSwingPlanner.AmpFloor = false;
             if (a.Contains("--bomb-no-amp")) NoteSwingPlanner.BombNoAmp = true;   // debug: 舊版
             if (a.Contains("--no-game-bomb")) GameRules.BombCheck = false;   // debug: 不做遊戲判定的炸彈檢查
+            if (a.Contains("--no-bomb-walls")) GameRules.BombWalls = false;   // debug: 整排炸彈不當成牆
             { var ss = opt(a, "--stack-sweep", null); if (ss != null) NoteSwingPlanner.StackSweepRate = float.Parse(ss, System.Globalization.CultureInfo.InvariantCulture); }   // debug
             if (a.Contains("--no-game-notes")) GameRules.NoteCheck = false;   // debug: 不做遊戲判定的方塊檢查 / 重新生成
             { var rp = opt(a, "--repair-passes", null); if (rp != null) MotionGenerator.RepairPasses = int.Parse(rp); }   // debug

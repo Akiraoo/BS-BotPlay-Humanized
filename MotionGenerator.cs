@@ -58,10 +58,12 @@ namespace BotPlay
                                             float njs, float rt, bool leftHanded, bool noArrows)
         {
             NoteSwingPlanner.SafeNotes.Clear(); _wrongHand.Clear();
+            var avoid = GameRules.WithWalls(bombs, allNotes, out int walls);
+            if (walls > 0) Plugin.Log?.Info($"[GameRules] 整排炸彈 {walls} 組: 劍從牆的另一側過 (假炸彈 {avoid.Count - bombs.Count} 顆, 只用來規劃)");
             MotionFrames m = null;
             for (int pass = 0; ; pass++)
             {
-                m = GenerateOnce(allNotes, bombs, obstacles, njs, rt, leftHanded, noArrows);
+                m = GenerateOnce(allNotes, bombs, avoid, obstacles, njs, rt, leftHanded, noArrows);
                 if (!GameRules.NoteCheck) return m;
                 var sim = GameRules.SimulateNotes(m, allNotes, njs, rt, noArrows);
                 int nb = 0, nm = 0, added = 0;
@@ -86,7 +88,7 @@ namespace BotPlay
             }
         }
 
-        static MotionFrames GenerateOnce(List<NoteData> allNotes, List<NoteData> bombs, List<ObstacleData> obstacles,
+        static MotionFrames GenerateOnce(List<NoteData> allNotes, List<NoteData> bombs, List<NoteData> avoid, List<ObstacleData> obstacles,
                                             float njs, float rt, bool leftHanded, bool noArrows)
         {
             float startTime = 0f;
@@ -102,11 +104,11 @@ namespace BotPlay
             Plugin.Log?.Info($"Swing pace x{SwingTemplates.Pace:F2} (NJS {njs})");
             NoteSwingPlanner.ReactionTime = rt;
 
-            var leftSwings = NoteSwingPlanner.PlanSwings(leftNotes, bombs, BotPlayMath.LeftWristBase, true, noArrows);
-            var rightSwings = NoteSwingPlanner.PlanSwings(rightNotes, bombs, BotPlayMath.RightWristBase, false, noArrows);
+            var leftSwings = NoteSwingPlanner.PlanSwings(leftNotes, avoid, BotPlayMath.LeftWristBase, true, noArrows);
+            var rightSwings = NoteSwingPlanner.PlanSwings(rightNotes, avoid, BotPlayMath.RightWristBase, false, noArrows);
 
-            var leftCtx = new HandMotionContext(leftSwings, bombs, 0.37f);
-            var rightCtx = new HandMotionContext(rightSwings, bombs, 0.71f);
+            var leftCtx = new HandMotionContext(leftSwings, avoid, 0.37f);
+            var rightCtx = new HandMotionContext(rightSwings, avoid, 0.71f);
 
             float dt = 1f / Fps;
             int totalFrames = (int)Math.Ceiling((endTime - startTime) * Fps);
@@ -165,8 +167,8 @@ namespace BotPlay
             rightCtx.bodyOffset = BodyOffset;
 
             // 手: 整條軌道一次生成 (要做時間上的平滑, 不能逐幀獨立算)
-            PoseCalculator.BuildHandTrack(startTime, dt, totalFrames, leftSwings, bombs, true, leftCtx, m.leftPos, m.leftRot);
-            PoseCalculator.BuildHandTrack(startTime, dt, totalFrames, rightSwings, bombs, false, rightCtx, m.rightPos, m.rightRot);
+            PoseCalculator.BuildHandTrack(startTime, dt, totalFrames, leftSwings, avoid, true, leftCtx, m.leftPos, m.leftRot);
+            PoseCalculator.BuildHandTrack(startTime, dt, totalFrames, rightSwings, avoid, false, rightCtx, m.rightPos, m.rightRot);
 
             int noiseSeed = unchecked(allNotes.Count * 7919 + (int)(endTime * 1000f));
             if (sway != null) ApplySway(m, sway, basePitch, baseRoll, new System.Random(noiseSeed));
@@ -183,9 +185,9 @@ namespace BotPlay
                     m.rightRot[i] = AvoidBombs(t, m.rightPos[i], m.rightRot[i], bl, bt, rightCtx.hitTimes);
                 }
             }
-            if (bombs != null && bombs.Count > 0)
+            if (avoid != null && avoid.Count > 0)
             {
-                bl = bombs.Select(b => (t: b.time, p: BotPlayMath.GetNotePos(b))).OrderBy(b => b.t).ToArray();
+                bl = avoid.Select(b => (t: b.time, p: BotPlayMath.GetNotePos(b))).OrderBy(b => b.t).ToArray();
                 bt = bl.Select(b => b.t).ToArray();
             }
             BombPass();
