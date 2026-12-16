@@ -90,6 +90,9 @@ namespace BotPlay.Tools
             readonly HttpClient _http;
             public string Login { get; private set; }
             public bool LoggedIn { get; private set; }
+            /// <summary>登入帳號的 BeatLeader 玩家 ID / 名字 (GET /user); 拿不到就是 null</summary>
+            public string PlayerId { get; private set; }
+            public string PlayerName { get; private set; }
 
             public Session(string api = DefaultApi)
             {
@@ -113,12 +116,24 @@ namespace BotPlay.Tools
                 if (_cookies.GetCookies(new Uri(_api)).Count == 0)
                     return $"登入失敗 ({(int)resp.StatusCode}): {Trim(body)}";
                 Login = login; LoggedIn = true;
+                try
+                {
+                    using var me = await _http.GetAsync(_api + "/user");
+                    var p = JObject.Parse(await me.Content.ReadAsStringAsync())["player"];
+                    PlayerId = (string)p?["id"]; PlayerName = (string)p?["name"];
+                }
+                catch { PlayerId = PlayerName = null; }
                 return null;
             }
 
             public async Task<Result> UploadAsync(string path, BsorReplay info)
             {
-                var content = new ByteArrayContent(await File.ReadAllBytesAsync(path));
+                var data = await File.ReadAllBytesAsync(path);
+                // 回放檔頭的玩家 ID 是 "Bot Play": 和登入的帳號不一樣時, 伺服器會把回放重新編碼再存,
+                // 而它的編碼器把字串長度寫成字數 (不是 UTF-8 位元組數) -> 中文 / 日文歌名的回放在 ChroViewer 等播放器打不開.
+                // 換成帳號自己的 ID / 名字, 伺服器就照原始位元組存 (真人的回放都是這樣)
+                if (!string.IsNullOrEmpty(PlayerId)) data = SetPlayer(data, PlayerId, PlayerName ?? PlayerId);
+                var content = new ByteArrayContent(data);
                 content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
                 using var resp = await _http.PutAsync(_api + "/v2/replayoculus", content);
                 string body = await resp.Content.ReadAsStringAsync();
@@ -128,6 +143,30 @@ namespace BotPlay.Tools
                     return new Result { AuthLost = true, Message = "登入失效: " + Trim(body) };
                 }
                 return Parse(info, resp, body);
+            }
+
+            /// <summary>改掉 .bsor 檔頭的 playerID / playerName (第 4、5 個字串), 其餘位元組不動</summary>
+            public static byte[] SetPlayer(byte[] b, string id, string name)
+            {
+                if (b.Length < 6 || BitConverter.ToInt32(b, 0) != 0x442d3d69 || b[5] != 0) return b;
+                int o = 6, start = 0;
+                for (int k = 0; k < 5; k++)
+                {
+                    if (k == 3) start = o;
+                    if (o + 4 > b.Length) return b;
+                    int n = BitConverter.ToInt32(b, o);
+                    if (n < 0 || o + 4 + n > b.Length) return b;
+                    o += 4 + n;
+                }
+                using var ms = new MemoryStream(b.Length + 64);
+                ms.Write(b, 0, start);
+                foreach (var s in new[] { id, name })
+                {
+                    var x = Encoding.UTF8.GetBytes(s);
+                    ms.Write(BitConverter.GetBytes(x.Length), 0, 4); ms.Write(x, 0, x.Length);
+                }
+                ms.Write(b, o, b.Length - o);
+                return ms.ToArray();
             }
 
             static Result Parse(BsorReplay info, HttpResponseMessage resp, string body)
