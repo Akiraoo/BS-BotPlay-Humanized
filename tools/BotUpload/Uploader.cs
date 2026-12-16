@@ -129,10 +129,10 @@ namespace BotPlay.Tools
             public async Task<Result> UploadAsync(string path, BsorReplay info)
             {
                 var data = await File.ReadAllBytesAsync(path);
-                // 回放檔頭的玩家 ID 是 "Bot Play": 和登入的帳號不一樣時, 伺服器會把回放重新編碼再存,
-                // 而它的編碼器把字串長度寫成字數 (不是 UTF-8 位元組數) -> 中文 / 日文歌名的回放在 ChroViewer 等播放器打不開.
-                // 換成帳號自己的 ID / 名字, 伺服器就照原始位元組存 (真人的回放都是這樣)
-                if (!string.IsNullOrEmpty(PlayerId)) data = SetPlayer(data, PlayerId, PlayerName ?? PlayerId);
+                // BeatLeader 會把我們的回放重新處理 / 編碼再存 (真人的回放是照原樣存), 它的編碼器把字串長度寫成字數
+                // (不是 UTF-8 位元組數) -> 中文 / 日文歌名的回放在 ChroViewer 等播放器打不開 ("invalid UTF-8" / "truncated").
+                // 上傳的那份: 檔頭的歌名 / 譜師只留 ASCII (伺服器不看這兩欄, 用 hash 找譜), 玩家 ID / 名字換成登入的帳號. 本機檔案不動
+                data = PrepareHeader(data, PlayerId, PlayerName ?? PlayerId);
                 var content = new ByteArrayContent(data);
                 content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
                 using var resp = await _http.PutAsync(_api + "/v2/replayoculus", content);
@@ -145,28 +145,43 @@ namespace BotPlay.Tools
                 return Parse(info, resp, body);
             }
 
-            /// <summary>改掉 .bsor 檔頭的 playerID / playerName (第 4、5 個字串), 其餘位元組不動</summary>
-            public static byte[] SetPlayer(byte[] b, string id, string name)
+            /// <summary>
+            /// 改寫 .bsor 檔頭 (13 個字串): playerID / playerName 換成 id / name (null = 不換), songName / mapper 只留 ASCII
+            /// (全部都不是 ASCII 時用 hash 前 8 碼 / "-"). 檔頭後面的位元組不動; 格式不對就原樣回傳
+            /// </summary>
+            public static byte[] PrepareHeader(byte[] b, string id, string name)
             {
                 if (b.Length < 6 || BitConverter.ToInt32(b, 0) != 0x442d3d69 || b[5] != 0) return b;
-                int o = 6, start = 0;
-                for (int k = 0; k < 5; k++)
+                var str = new List<string>(); int o = 6;
+                for (int k = 0; k < 13; k++)
                 {
-                    if (k == 3) start = o;
                     if (o + 4 > b.Length) return b;
                     int n = BitConverter.ToInt32(b, o);
                     if (n < 0 || o + 4 + n > b.Length) return b;
-                    o += 4 + n;
+                    str.Add(Encoding.UTF8.GetString(b, o + 4, n)); o += 4 + n;
                 }
+                if (!string.IsNullOrEmpty(id)) { str[3] = id; str[4] = string.IsNullOrEmpty(name) ? id : name; }
+                string hash = str[9] ?? "";
+                str[10] = AsciiText(str[10], hash.Length >= 8 ? hash.Substring(0, 8).ToLowerInvariant() : "song");
+                str[11] = AsciiText(str[11], "-");
                 using var ms = new MemoryStream(b.Length + 64);
-                ms.Write(b, 0, start);
-                foreach (var s in new[] { id, name })
+                ms.Write(b, 0, 6);
+                foreach (var s in str)
                 {
                     var x = Encoding.UTF8.GetBytes(s);
                     ms.Write(BitConverter.GetBytes(x.Length), 0, 4); ms.Write(x, 0, x.Length);
                 }
                 ms.Write(b, o, b.Length - o);
                 return ms.ToArray();
+            }
+
+            static string AsciiText(string s, string empty)
+            {
+                var sb = new StringBuilder();
+                foreach (var c in s ?? "") if (c >= 32 && c <= 126) sb.Append(c); else if (char.IsWhiteSpace(c)) sb.Append(' ');
+                var r = System.Text.RegularExpressions.Regex.Replace(sb.ToString(), @"\s+", " ").Trim();
+                r = System.Text.RegularExpressions.Regex.Replace(r, @"\(\s*\)|\[\s*\]", "").Trim(' ', '-');
+                return r.Length > 0 ? r : empty;
             }
 
             static Result Parse(BsorReplay info, HttpResponseMessage resp, string body)
