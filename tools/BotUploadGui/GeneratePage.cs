@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Newtonsoft.Json.Linq;
@@ -321,7 +322,7 @@ namespace BotPlay.Tools
                 foreach (var (mode, diff) in jobs)
                 {
                     string modelName = Path.GetFileNameWithoutExtension(model.Path);
-                    string file = Path.Combine(outDir, $"BotPlay_{Safe(map.Song)}_{(mode == "Standard" ? "" : mode + "_")}{diff}_{Safe(modelName)}{(left ? "_left" : "")}{(na ? "_NA" : "")}_{DateTime.Now:yyyyMMdd-HHmmss}.bsor");
+                    string file = Path.Combine(outDir, $"BotPlay_{FileTitle(map.Song, map.Folder)}_{(mode == "Standard" ? "" : mode + "_")}{diff}_{(Ascii(modelName) is var mn && mn.Length > 0 ? mn : "model")}{(left ? "_left" : "")}{(na ? "_NA" : "")}_{DateTime.Now:yyyyMMdd-HHmmss}.bsor");
                     var args = new List<string> { "generate", map.Folder, diff, model.Path, file, "--game", game, "--mode", mode };
                     if (left) args.Add("--left");
                     if (na) args.Add("--na");
@@ -350,13 +351,33 @@ namespace BotPlay.Tools
             return i >= 0 && i + 1 < a.Length ? a[i + 1] : def;
         }
 
-        static string Safe(string s)
+        /// <summary>
+        /// 回放檔名只用 ASCII: 有些回放播放器開不了中文 / 日文 / 特殊符號 (∞、零寬空格) 的檔名 (玩家自己的回放檔名是 ID + hash, 都是 ASCII).
+        /// 歌名有非 ASCII 字時只留 ASCII 的部分, 前面加 BeatSaver 代碼 (資料夾 "key (歌名 - 譜師)"), 沒有代碼就用 "map".
+        /// </summary>
+        static string FileTitle(string song, string folder)
+        {
+            string ascii = Ascii(song);
+            bool lost = (song ?? "").Any(c => c > 126);
+            if (!lost && ascii.Length > 0) return ascii;
+            var m = Regex.Match(Path.GetFileName(folder ?? ""), @"^([0-9a-fA-F]{1,8}) \(");
+            string key = m.Success ? m.Groups[1].Value.ToLowerInvariant() : "map";
+            return ascii.Length > 0 ? key + " " + ascii : key;
+        }
+
+        static string Ascii(string s)
         {
             var bad = Path.GetInvalidFileNameChars();
             var sb = new StringBuilder();
-            foreach (var c in s ?? "") sb.Append(bad.Contains(c) ? '_' : c);
-            var r = sb.ToString().Trim();
-            return r.Length > 60 ? r.Substring(0, 60) : r;
+            foreach (var c in s ?? "")
+            {
+                if (c < 32 || c > 126) { if (char.IsWhiteSpace(c)) sb.Append(' '); continue; }   // 其他非 ASCII (中日文、∞、零寬空格) 直接拿掉
+                sb.Append(bad.Contains(c) ? '_' : c);
+            }
+            var r = Regex.Replace(sb.ToString(), @"\s+", " ").Trim(' ', '-', '_', '.');
+            r = Regex.Replace(r, @"\(\s*\)|\[\s*\]", "").Trim(' ', '-', '_', '.');
+            r = Regex.Replace(r, @"\s+", " ");
+            return r.Length > 60 ? r.Substring(0, 60).TrimEnd(' ', '-', '_', '.') : r;
         }
 
         void SetBusy(bool b)
