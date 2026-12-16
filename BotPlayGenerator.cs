@@ -115,7 +115,10 @@ namespace BotPlay
             // BeatLeader 用"時間 + 音符 ID"匹配事件, ID 來自映象後的譜面, 所以這裡也必須用映象後的音符.
             // 做法和 BeatLeader 自己映象音符的方式一致: CopyWith() 複製一份再 Mirror(4), 不改動原資料.
             // Noodle Extensions 的方塊座標 (方塊排到格子外 / 排成長條): 從原始音符讀, 映象的複本 x -> -x - 1
-            sortedNotes = sortedNotes.ToList();
+            // Noodle 的假方塊 / 切不到的方塊: 遊戲不讓切也不算分 (BeatLeader 也不記錄), 不跳過會對著它空揮
+            int fakeCount = 0;
+            sortedNotes = sortedNotes.Where(n => { bool f = NoodleCoords.IsFake(n); if (f) fakeCount++; return !f; }).ToList();
+            if (fakeCount > 0) Plugin.Log?.Info($"Noodle fake / uninteractable notes skipped: {fakeCount}");
             BotPlayMath.NoteCoords.Clear();
             foreach (var n in sortedNotes)
                 if (NoodleCoords.TryGet(n, out var c)) BotPlayMath.NoteCoords[n] = c;
@@ -144,7 +147,7 @@ namespace BotPlay
 
             var bombs = beatmapData.allBeatmapDataItems
                 .OfType<NoteData>()
-                .Where(n => n.gameplayType == NoteData.GameplayType.Bomb)
+                .Where(n => n.gameplayType == NoteData.GameplayType.Bomb && !NoodleCoords.IsFake(n))
                 .Select(b => leftHanded ? MirrorNote(b) : b)
                 .OrderBy(b => b.time)
                 .ToList();
@@ -265,21 +268,39 @@ namespace BotPlay
     {
         static readonly System.Collections.Generic.Dictionary<Type, Func<object, object>> _getters = new System.Collections.Generic.Dictionary<Type, Func<object, object>>();
 
+        static System.Collections.IDictionary Data(NoteData note)
+        {
+            var t = note.GetType();
+            if (!_getters.TryGetValue(t, out var get))
+            {
+                var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+                var prop = t.GetProperty("customData", flags);
+                var field = prop == null ? t.GetField("customData", flags) ?? t.GetField("<customData>k__BackingField", flags) : null;
+                get = prop != null ? (o => prop.GetValue(o)) : field != null ? (Func<object, object>)(o => field.GetValue(o)) : null;
+                _getters[t] = get;
+            }
+            return get?.Invoke(note) as System.Collections.IDictionary;
+        }
+
+        /// <summary>Noodle 的假方塊 (v2 _fake) / 切不到的方塊 (v2 _interactable: false, v3 uninteractable)</summary>
+        public static bool IsFake(NoteData note)
+        {
+            try
+            {
+                var d = Data(note);
+                if (d == null) return false;
+                bool B(string k, bool want) => d.Contains(k) && d[k] is bool b && b == want;
+                return B("_fake", true) || B("fake", true) || B("_interactable", false) || B("uninteractable", true);
+            }
+            catch { return false; }
+        }
+
         public static bool TryGet(NoteData note, out UnityEngine.Vector2 coords)
         {
             coords = default;
             try
             {
-                var t = note.GetType();
-                if (!_getters.TryGetValue(t, out var get))
-                {
-                    var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
-                    var prop = t.GetProperty("customData", flags);
-                    var field = prop == null ? t.GetField("customData", flags) ?? t.GetField("<customData>k__BackingField", flags) : null;
-                    get = prop != null ? (o => prop.GetValue(o)) : field != null ? (Func<object, object>)(o => field.GetValue(o)) : null;
-                    _getters[t] = get;
-                }
-                if (get == null || !(get(note) is System.Collections.IDictionary d)) return false;
+                if (!(Data(note) is System.Collections.IDictionary d)) return false;
                 object v = d.Contains("coordinates") ? d["coordinates"] : d.Contains("_position") ? d["_position"] : null;
                 if (!(v is System.Collections.IList l) || l.Count < 2 || l[0] == null || l[1] == null) return false;
                 coords = new UnityEngine.Vector2(Convert.ToSingle(l[0], System.Globalization.CultureInfo.InvariantCulture), Convert.ToSingle(l[1], System.Globalization.CultureInfo.InvariantCulture));

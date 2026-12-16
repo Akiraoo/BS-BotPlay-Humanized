@@ -198,7 +198,7 @@ namespace BotPlay.Tools
                 bpmChanges.Add(((float)e["_time"], (float?)e["_BPM"] ?? (float?)e["_bpm"] ?? 0f));
             var bpm = new BpmMap(map.bpm, bpmChanges);
 
-            var color = new List<NoteData>();
+            var color = new List<NoteData>(); int fakes = 0;
             foreach (var n in d["_notes"] ?? new JArray())
             {
                 int type = (int)n["_type"];
@@ -210,6 +210,7 @@ namespace BotPlay.Tools
                     cutDirection = (NoteCutDirection)((int?)n["_cutDirection"] ?? 1),
                 };
                 Coords(nd, n["_customData"]?["_position"]);
+                if (Fake(n["_customData"])) { fakes++; continue; }
                 if (type == 3)
                 {
                     nd.colorType = ColorType.None; nd.gameplayType = NoteData.GameplayType.Bomb; nd.scoringType = NoteData.ScoringType.NoScore;
@@ -222,6 +223,7 @@ namespace BotPlay.Tools
                     color.Add(nd);
                 }
             }
+            if (fakes > 0) map.warnings.Add($"跳過 {fakes} 個 Noodle 假方塊 / 炸彈 (_fake / _interactable: false)");
             // v2.6 的 _sliders (弧線)
             var arcs = new List<(float hb, int hx, int hy, int c, float tb, int tx, int ty)>();
             foreach (var s in d["_sliders"] ?? new JArray())
@@ -260,6 +262,7 @@ namespace BotPlay.Tools
                     cutDirectionAngleOffset = (float?)n["a"] ?? 0f,
                 };
                 Coords(nd3, n["customData"]?["coordinates"]);
+                if (Fake(n["customData"])) continue;   // v3 的假方塊另外放在 customData.fakeColorNotes, 本來就不會讀到; 這裡是 uninteractable
                 color.Add(nd3);
             }
             foreach (var n in d["bombNotes"] ?? new JArray())
@@ -426,6 +429,13 @@ namespace BotPlay.Tools
                 }
             }
         }
+
+        /// <summary>
+        /// Noodle Extensions 的假方塊 (v2 _fake: true) 或切不到的方塊 (v2 _interactable: false / v3 uninteractable: true):
+        /// 遊戲不讓切也不算分, 只是看的 (例如 DADADADA 飛過來又被動畫拋走、或整顆隱形的). 不跳過的話機器人會對著它空揮
+        /// </summary>
+        static bool Fake(JToken c) =>
+            c is JObject o && ((bool?)o["_fake"] == true || (bool?)o["_interactable"] == false || (bool?)o["uninteractable"] == true);
 
         /// <summary>Noodle Extensions 的方塊座標 [x, y] (見 BotPlayMath.NoteCoords)</summary>
         static void Coords(NoteData nd, JToken c)
