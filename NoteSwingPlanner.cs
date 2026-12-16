@@ -99,8 +99,8 @@ namespace BotPlay
                     if (c != 0) return c;
                     c = Key(a).CompareTo(Key(b));
                     if (c != 0) return c;
-                    c = ((int)b.noteLineLayer).CompareTo((int)a.noteLineLayer);           // 其餘: 上面的先, 左邊的先
-                    return c != 0 ? c : a.lineIndex.CompareTo(b.lineIndex);
+                    c = BotPlayMath.NoteGrid(b).y.CompareTo(BotPlayMath.NoteGrid(a).y);   // 其餘: 上面的先, 左邊的先
+                    return c != 0 ? c : BotPlayMath.NoteGrid(a).x.CompareTo(BotPlayMath.NoteGrid(b).x);
                 });
                 res.AddRange(group);
                 i = e + 1;
@@ -435,7 +435,7 @@ namespace BotPlay
             // (一般的鏈條也是好幾個方塊一刀, 但那是 1 個鏈條頭 + 切片, 真人照樣大力揮: 只數普通方塊)
             float Amp(int k) => IsStrip(notes, strokes[k][0], strokes[k][1]) ? StripSwingAmp : 1f;
             // 收勢縮小 (PostScale), 但下排往上揮不動: 那一刀自己的收勢, 和接到它之前那一刀的收勢 (往下壓到底才有足夠的預揮)
-            bool LowUp(int i) => (int)notes[i].noteLineLayer == 0 && dir[i].y > 0.5f;
+            bool LowUp(int i) => BotPlayMath.NoteGrid(notes[i]).y < 0.5f && dir[i].y > 0.5f;
             var postScale = new float[m];
             for (int k = 0; k < m; k++)
                 postScale[k] = LowUp(strokes[k][1]) || (k + 1 < m && LowUp(strokes[k + 1][0])) ? 1f : PostScale;

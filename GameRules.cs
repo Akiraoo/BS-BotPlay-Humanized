@@ -56,8 +56,10 @@ namespace BotPlay
                     for (int k = i; k <= j; k++)
                     {
                         var b = sorted[k];
-                        if (BotPlayMath.NoteCoords.ContainsKey(b) || (int)b.noteLineLayer != layer || b.lineIndex < 0 || b.lineIndex > 3) continue;
-                        xs.Add(b.lineIndex); proto = b;
+                        if (BotPlayMath.NoteCoords.ContainsKey(b)) continue;
+                        Vector2 g = BotPlayMath.NoteGrid(b);   // Mapping Extensions 的精確座標剛好落在格子上的也算
+                        if (Mathf.Abs(g.y - layer) > 0.01f || g.x < -0.01f || g.x > 3.01f || Mathf.Abs(g.x - Mathf.Round(g.x)) > 0.01f) continue;
+                        xs.Add(Mathf.RoundToInt(g.x)); proto = b;
                     }
                     if (xs.Count < WallMinRun) continue;
                     var xl = new List<int>(xs);
@@ -69,7 +71,7 @@ namespace BotPlay
                         // 同一時間同一排有方塊 (要從這排切): 不當成牆
                         bool note = false;
                         if (notes != null) foreach (var n in notes)
-                            if (Mathf.Abs(n.time - t) < 0.005f && (int)n.noteLineLayer == layer && n.lineIndex >= x0 - 1 && n.lineIndex <= x1 + 1) { note = true; break; }
+                            { Vector2 ng = BotPlayMath.NoteGrid(n); if (Mathf.Abs(n.time - t) < 0.005f && Mathf.Abs(ng.y - layer) < 0.5f && ng.x >= x0 - 1.01f && ng.x <= x1 + 1.01f) { note = true; break; } }
                         if (note) continue;
                         walls++;
                         float dir = layer == 0 ? -1f : 1f;

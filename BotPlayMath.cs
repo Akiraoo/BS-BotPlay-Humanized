@@ -127,9 +127,15 @@ namespace BotPlay
             public int GetHashCode(NoteData n) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(n);
         }
 
-        /// <summary>方塊在格子上的位置 (軌道, 層), 有 Noodle 座標時用座標</summary>
+        /// <summary>方塊在格子上的位置 (軌道, 層), 有 Noodle 座標時用座標, Mapping Extensions 的精確座標換算成格子</summary>
         public static Vector2 NoteGrid(NoteData note) =>
-            NoteCoords.Count > 0 && NoteCoords.TryGetValue(note, out var c) ? new Vector2(c.x + 2f, c.y) : new Vector2(note.lineIndex, (int)note.noteLineLayer);
+            NoteCoords.Count > 0 && NoteCoords.TryGetValue(note, out var c) ? new Vector2(c.x + 2f, c.y) : new Vector2(MePos(note.lineIndex), MePos((int)note.noteLineLayer));
+
+        /// <summary>
+        /// Mapping Extensions 的精確座標: lineIndex / lineLayer 的絕對值 >= 1000 時是 千分之一格, 1000 = 第 0 格, 2000 = 第 1 格, -1000 = 第 0 格, -2000 = 第 -1 格.
+        /// (Appupupuepue E+ 整張都是 1000 / 4000 這種; 沒換算會當成幾百公尺外, 機器人整張空揮)
+        /// </summary>
+        public static float MePos(int v) => v >= 1000 ? v / 1000f - 1f : v <= -1000 ? v / 1000f + 1f : v;
 
         public static Vector3 GetNotePos(NoteData note)
         {
@@ -220,14 +226,15 @@ namespace BotPlay
                 var b = bombs[i];
                 if (b.time >= tStart - 0.25f && b.time <= tEnd + 0.15f)
                 {
-                    bool onHandSide = isLeft ? (b.lineIndex <= 1) : (b.lineIndex >= 2);
+                    Vector2 bg = NoteGrid(b);
+                    bool onHandSide = isLeft ? (bg.x <= 1.5f) : (bg.x >= 1.5f);
                     if (onHandSide)
                     {
-                        if (b.noteLineLayer == NoteLineLayer.Top || (int)b.noteLineLayer >= 2)
+                        if (bg.y >= 1.5f)
                         {
                             hasTopBomb = true;
                         }
-                        else if (b.noteLineLayer == NoteLineLayer.Base || (int)b.noteLineLayer <= 0)
+                        else if (bg.y <= 0.5f)
                         {
                             hasBottomBomb = true;
                         }
