@@ -47,7 +47,7 @@ The generator now runs a BeatLeader bot account: every replay there is generated
 1. Install the dependencies: **BSIPA**, **BeatLeader 0.10.666+**, **BeatSaberMarkupLanguage (BSML)**
 2. Put `BotPlay.dll` into `Beat Saber/Plugins/` (from [Releases](../../releases), or build it yourself). Delete the old `auto_replay.dll` if present
 3. Put a model into `Beat Saber/UserData/BotPlay/Models/`:
-   - the author's sample model: [`sample-model/Akiraoo-1207-acc94.apmodel`](sample-model/Akiraoo-1207-acc94.apmodel)
+   - the author's sample model: [`sample-model/Akiraoo-v6.apmodel`](sample-model/Akiraoo-v6.apmodel) (older ones are in [`sample-model/older/`](sample-model/older/), see [Author model versions](#author-model-versions))
    - or train one from your own replays in-game (see below)
 4. Start the game
 
@@ -100,6 +100,20 @@ The generator now runs a BeatLeader bot account: every replay there is generated
 - **Packed**: `Models/*.apmodel`, an `APMD` header + obfuscated gzip payload + optional RSA-2048 / SHA-256 signature
   - Obfuscation only keeps the parameters from being read at a glance — **it is not encryption**
   - The game only contains the public key (`Core/OfficialKey.cs`) to verify the author's signature
+
+### Author model versions
+
+All are signed by the author (Official ✓). The file name is the name shown in-game; the original name and fingerprint stored inside the file are unchanged, so watermarks in older replays still match.
+
+| File | Original name | Created | Trainer | Replays | Notes |
+|---|---|---|---|---|---|
+| `Akiraoo-v6` | Akiraoo-1207-acc94 | 2026-12-13 | BotPlay-trainer v5 | 48 | Quest 3, with head sway, arrow turning and hand jitter; sample model since 1.5.0 and the one the bot account uses |
+| `older/Akiraoo-v5` | Akiraoo-ranked30-acc-v5 | 2026-11-20 | BotPlay-trainer v5 | 120 ranked | Quest 2; 1.4.0 |
+| `older/Akiraoo-v4` | Akiraoo-ranked30-acc-v4 | 2026-11-18 | BotPlay-trainer v4 | 107 ranked | Quest 2; 1.3.0 |
+| `older/Akiraoo-v3` | Akiraoo-ranked30-acc-v3 | 2026-11-17 | AutoPlay-trainer/1 | 107 ranked | Quest 2; 1.2.0, no personal habit data |
+| `older/Akiraoo-v2` | Akiraoo-v2 | 2026-11-17 | python-tools | 109 | 1.1.0, old format without detailed training info |
+
+> Data missing from older models (cut offset, dot directions, wall dodges, etc.) falls back to built-in defaults, so they cut more "accurately" and more robotically. A higher score doesn't mean more human-like.
 
 ## 👨‍💻 Building from source
 

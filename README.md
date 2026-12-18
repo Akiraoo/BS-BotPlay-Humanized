@@ -47,7 +47,7 @@
 1. 先裝好前置模組：**BSIPA**、**BeatLeader 0.10.666+**、**BeatSaberMarkupLanguage (BSML)**
 2. 把 `BotPlay.dll` 放進 `Beat Saber/Plugins/`（從 [Releases](../../releases) 下載，或自己從原始碼建置）。舊版的 `auto_replay.dll` 要刪掉
 3. 放一個模型到 `Beat Saber/UserData/BotPlay/Models/`：
-   - 直接用作者的範例模型：[`sample-model/Akiraoo-1207-acc94.apmodel`](sample-model/Akiraoo-1207-acc94.apmodel)
+   - 直接用作者的範例模型：[`sample-model/Akiraoo-v6.apmodel`](sample-model/Akiraoo-v6.apmodel)（舊版在 [`sample-model/older/`](sample-model/older/)，見[作者模型版本](#作者模型版本)）
    - 或是進遊戲後用自己的回放訓練（見下方）
 4. 啟動遊戲
 
@@ -100,6 +100,20 @@
 - **打包**：`Models/*.apmodel`，`APMD` 標頭 + 混淆後的 gzip 內容 + 可選的 RSA-2048 / SHA-256 簽章
   - 混淆只是讓參數不能一眼讀出，**不是加密**
   - 遊戲內只有公鑰（`Core/OfficialKey.cs`），用來驗證作者簽名
+
+### 作者模型版本
+
+都有作者簽名（Official ✓）。檔名就是遊戲裡顯示的名稱；檔案裡記錄的原始名稱和指紋不變，舊回放的浮水印仍然對得上。
+
+| 檔案 | 原始名稱 | 建立 | 訓練器 | 回放 | 備註 |
+|---|---|---|---|---|---|
+| `Akiraoo-v6` | Akiraoo-1207-acc94 | 2026-12-13 | BotPlay-trainer v5 | 48 份 | Quest 3，含頭部晃動、箭頭轉向、手部抖動；1.5.0 起的範例模型，bot 帳號用的就是這個 |
+| `older/Akiraoo-v5` | Akiraoo-ranked30-acc-v5 | 2026-11-20 | BotPlay-trainer v5 | 120 份 ranked | Quest 2；1.4.0 |
+| `older/Akiraoo-v4` | Akiraoo-ranked30-acc-v4 | 2026-11-18 | BotPlay-trainer v4 | 107 份 ranked | Quest 2；1.3.0 |
+| `older/Akiraoo-v3` | Akiraoo-ranked30-acc-v3 | 2026-11-17 | AutoPlay-trainer/1 | 107 份 ranked | Quest 2；1.2.0，沒有個人習慣資料 |
+| `older/Akiraoo-v2` | Akiraoo-v2 | 2026-11-17 | python-tools | 109 份 | 1.1.0，舊格式，沒有詳細訓練資訊 |
+
+> 舊模型缺少的資料（切點偏移、點塊方向、閃牆等）會用內建預設，切得反而更「準」、更像機器，分數比較高不代表比較像人。
 
 ## 👨‍💻 從原始碼建置
 
