@@ -12,7 +12,10 @@ namespace BotPlay
         public int count;
         public Vector3[] headPos, leftPos, rightPos;
         public Quaternion[] headRot, leftRot, rightRot;
-        public List<NoteSwingData> leftSwings, rightSwings;   // 規劃結果 (命中時間 / 位置), CutScorer 用
+        public List<NoteSwingData> leftSwings, rightSwings;   // 規劃結果 (命中時間 / 位置)
+        public GameRules.Judge judge;                         // 照遊戲判定的模擬器 (照這條頭部軌跡算好方塊的位置和朝向)
+        public List<GameRules.NoteSim> sim;                   // 最後的動作模擬出來, 每顆方塊在哪一幀被切到 (CutScorer 用)
+        public int bombHits;                                  // 最後的動作會撞到幾顆炸彈
     }
 
     /// <summary>
@@ -57,18 +60,18 @@ namespace BotPlay
         public static MotionFrames Generate(List<NoteData> allNotes, List<NoteData> bombs, List<ObstacleData> obstacles,
                                             float njs, float rt, bool leftHanded, bool noArrows)
         {
-            NoteSwingPlanner.SafeNotes.Clear(); _wrongHand.Clear();
+            NoteSwingPlanner.SafeNotes.Clear(); NoteSwingPlanner.SafeNotesHard.Clear(); _wrongHand.Clear();
+            GameRules.SetJumpLayers(allNotes, bombs);
             var avoid = GameRules.WithWalls(bombs, allNotes, out int walls);
             if (walls > 0) Plugin.Log?.Info($"[GameRules] 整排炸彈 {walls} 組: 劍從牆的另一側過 (假炸彈 {avoid.Count - bombs.Count} 顆, 只用來規劃)");
-            MotionFrames m = null;
+            MotionFrames m = null, best = null; int bestCost = int.MaxValue;
             for (int pass = 0; ; pass++)
             {
                 m = GenerateOnce(allNotes, bombs, avoid, obstacles, njs, rt, leftHanded, noArrows);
                 if (!GameRules.NoteCheck) return m;
-                var sim = GameRules.SimulateNotes(m, allNotes, njs, rt, noArrows);
                 int nb = 0, nm = 0, added = 0;
                 bool last = pass >= RepairPasses;
-                foreach (var r in sim)
+                foreach (var r in m.sim)
                 {
                     if (r.res == GameRules.CutResult.Good) continue;
                     if (r.res == GameRules.CutResult.Bad) nb++; else nm++;
@@ -81,10 +84,19 @@ namespace BotPlay
                         bool dup = false; foreach (var w in _wrongHand) if (ReferenceEquals(w.n, r.note)) dup = true;
                         if (!dup) { _wrongHand.Add((r.note, r.hand, r.note.time, GameRules.WrongNoteClear)); added++; }
                     }
-                    else if (NoteSwingPlanner.SafeNotes.Add(r.note)) added++;
+                    else if (NoteSwingPlanner.SafeNotes.Add(r.note) || NoteSwingPlanner.SafeNotesHard.Add(r.note)) added++;
                 }
-                Plugin.Log?.Info($"[GameRules] 方塊 (遊戲判定, 第 {pass + 1} 次): 切錯 {nb}, 漏 {nm}");
-                if (nb + nm == 0 || pass >= RepairPasses || added == 0) return m;
+                Plugin.Log?.Info($"[GameRules] 方塊 (遊戲判定, 第 {pass + 1} 次): 切錯 {nb}, 漏 {nm}, 撞炸彈 {m.bombHits}");
+                // 每次重做的策略不同, 留失誤最少的那一次, 不一定是最後一次
+                if (nb + nm + m.bombHits < bestCost) { best = m; bestCost = nb + nm + m.bombHits; }
+                if (m.bombHits > 0 && !last)
+                {
+                    // 會撞到的炸彈: 前後那幾刀改用保守的切法再試
+                    var hit = new List<NoteData>(); GameRules.CountBombHits(m, bombs, njs, rt, GameRules.BombRadius, out _, hit);
+                    foreach (var n in allNotes) foreach (var b in hit)
+                        if (Mathf.Abs(n.time - b.time) < 0.3f && (NoteSwingPlanner.SafeNotes.Add(n) || NoteSwingPlanner.SafeNotesHard.Add(n))) { added++; break; }
+                }
+                if (nb + nm + m.bombHits == 0 || pass >= RepairPasses || added == 0) return best;
             }
         }
 
@@ -173,6 +185,10 @@ namespace BotPlay
             int noiseSeed = unchecked(allNotes.Count * 7919 + (int)(endTime * 1000f));
             if (sway != null) ApplySway(m, sway, basePitch, baseRoll, new System.Random(noiseSeed));
 
+            // 前揮 / 後揮不夠的刀: 把折返點拉遠 (照遊戲的算法量, 在躲頭 / 躲炸彈之前)
+            m.judge = new GameRules.Judge(m, allNotes, njs, rt, noArrows);
+            CutRefiner.Extend(m);
+
             // 炸彈: 劍身離炸彈太近時以手腕為軸推開 (規劃時已經躲過, 這裡處理最後的手臂動作 / 晃動造成的誤差)
             (float t, Vector3 p)[] bl = null; float[] bt = null;
             void BombPass()
@@ -195,16 +211,16 @@ namespace BotPlay
             // 劍別穿過頭: 劍身離頭心太近時, 以手腕為軸把劍往外推 (只動指向頭的那些幀, 其他方向的收勢幅度不受影響)
             // 推開的方向每隻手各自記住, 而且轉向有速度上限: 劍 / 劍柄剛好穿過頭心 / 眼睛時, 原始的推開方向會一幀內翻到另一側
             // (ranked 144 張批次測試: 一幀內 50~150° 的跳動幾乎都是這個), 這樣會改成從原本那側繞過去
-            var headL = new PushState(); var headR = new PushState(); var eyeL = new PushState(); var eyeR = new PushState();
+            var headL = new PushState(); var headR = new PushState();
             for (int i = 0; i < totalFrames; i++)
             {
                 Vector3 hc = m.headPos[i] - m.headRot[i] * new Vector3(0f, 0f, HeadCenterBack);
                 m.leftRot[i] = AvoidHead(m.leftPos[i], m.leftRot[i], hc, m.headRot[i], -1f, ref headL, dt);
                 m.rightRot[i] = AvoidHead(m.rightPos[i], m.rightRot[i], hc, m.headRot[i], 1f, ref headR, dt);
-                // 劍柄別插進眼睛: 劍柄 (手腕 ~ 控制器前 5 cm) 離頭顯太近時, 把整隻手往外推
-                m.leftPos[i] = AvoidEyes(m.leftPos[i], m.leftRot[i], m.headPos[i], ref eyeL, dt);
-                m.rightPos[i] = AvoidEyes(m.rightPos[i], m.rightRot[i], m.headPos[i], ref eyeR, dt);
             }
+            // 劍柄別插進眼睛: 劍柄 (手腕 ~ 控制器前 5 cm) 離頭顯太近時, 把整隻手往外推
+            AvoidEyes(m.leftPos, m.leftRot, m.headPos, -1f, dt);
+            AvoidEyes(m.rightPos, m.rightRot, m.headPos, 1f, dt);
 
             // 躲頭 / 躲眼可能把劍推向炸彈 (ranked 批次: 587555CF 劍離炸彈 10 cm): 再推一次炸彈
             BombPass();
@@ -228,18 +244,26 @@ namespace BotPlay
             // 最後一道: 照遊戲本體的判定 (劍掃過的區域 vs 半徑 0.18 的炸彈, 只到 note.time) 檢查, 太近就把劍轉開.
             // 前面的躲避用的是自己的近似 (手腕 + 1.6 m 劍、炸彈深度 0.72、飛過去之後也算), 和遊戲有出入 (Myths E+ 221.15 s 撞到)
             // 別隻手的方塊 (照遊戲判定被這隻手先碰到, 會切錯): 把劍轉開
-            if (_wrongHand.Count > 0) GameRules.Push(m, _wrongHand, njs, rt);
-            if (bombs != null && bombs.Count > 0)
+            // 推完再把每一刀的切面拉到方塊中心; 拉回來又碰到炸彈的話再推一次, 還是不行就不管準度 (炸彈優先)
+            for (int r = 0; ; r++)
             {
-                var (bh, bp) = GameRules.AvoidBombs(m, bombs, njs, rt);
-                GameRules.CountBombHits(m, bombs, njs, rt, GameRules.BombRadius, out float bmin);
-                Plugin.Log?.Info($"[GameRules] 炸彈 (遊戲判定): 推開 {bp} 次, 仍會撞 {bh}, 最近 {bmin * 100f:F0} cm");
+                if (_wrongHand.Count > 0) GameRules.Push(m, _wrongHand, njs, rt);
+                var (stuck, pushes) = GameRules.AvoidBombs(m, bombs, njs, rt);
+                if (r == 2) { m.bombHits = stuck; break; }
+                float off = CutRefiner.Refine(m);
+                int hits = m.bombHits = GameRules.CountBombHits(m, bombs, njs, rt, GameRules.BombRadius, out float bmin);
+                Plugin.Log?.Info($"[CutRefiner] 切面離中心平均 {off * 100f:F2} cm; 炸彈 (遊戲判定): 推開 {pushes} 次, 仍會撞 {hits}, 最近 {bmin * 100f:F0} cm");
+                // 拉回中心之後, 別隻手的劍又碰到那顆方塊的話也要再推一次
+                bool wrong = _wrongHand.Count > 0 && m.judge.Simulate().Exists(s => s.res == GameRules.CutResult.Bad && s.why == "saber" && _wrongHand.Exists(w => ReferenceEquals(w.n, s.note)));
+                if (hits <= stuck && !wrong) break;
             }
+            m.sim = m.judge.Simulate();
             return m;
         }
 
         // ================= 學到的頭部晃動 / 手部抖動 =================
-        public static bool UseSway = true, UseJitter = true;
+        // 手部抖動 (style.jitter) 預設不加: 作者的決定 (2026-12-25), 切的路徑要穩, 機器人不需要手抖
+        public static bool UseSway = true, UseJitter = false;
         public static float JitterHitClear = 0.006f, JitterHitFade = 0.020f;
         public static float JitterRotGain = 1.6f;   // 轉動抖動的校正: 命中前後淡出 + 速度平滑削掉峰值, 照表加出來用訓練器的方法量只剩約 60%   // 命中前後這麼久 (秒) 內不抖, 再用這麼久淡入
 
@@ -379,6 +403,7 @@ namespace BotPlay
 
         public static float EyeClear = 0.19f;       // 劍柄離眼睛 (頭顯位置) 至少這麼遠 (生成的上揮收勢劍柄會停在臉正前方; 真人靠近時是在頭的旁邊)
         public static float EyeClearSoft = 0.05f;
+        const float EyeEase = 0.035f;                // 推開的量在這麼長 (秒) 的時間裡平滑變化
         const float HiltFront = 0.05f;               // 劍柄算到控制器前方多遠
 
         public static float PushTurnRate = 720f;   // 推開方向最快每秒轉幾度 (180° 約 0.25 秒繞過去)
@@ -397,35 +422,59 @@ namespace BotPlay
             return Quaternion.AngleAxis(maxDeg, ax.normalized) * cur;
         }
 
-        static Vector3 AvoidEyes(Vector3 wrist, Quaternion rot, Vector3 eye, ref PushState st, float dt)
+        /// <summary>
+        /// 劍柄別插進眼睛: 離頭顯太近的每一段, 整段固定往一個方向把手讓開, 讓多少平滑地變化.
+        /// 原本逐幀決定往哪推: 手從臉前面由上往下經過時方向會翻面, 手一幀跳 40 公分 (Farewell E+ 左手 ↑ 接 ↓). side: 這隻手在哪一側 (-1 左, 1 右)
+        /// </summary>
+        static void AvoidEyes(Vector3[] pos, Quaternion[] rot, Vector3[] headPos, float side, float dt)
         {
-            Vector3 f = rot * Vector3.forward;
-            Vector3 ab = f * (HumanModel.PommelOffset + HiltFront);
-            float c = EyeClear, z = EyeClearSoft;
-            float s = Mathf.Clamp01(Vector3.Dot(eye - wrist, ab) / ab.sqrMagnitude);
-            Vector3 v = wrist + ab * s - eye;
-            float d = v.magnitude;
-            bool near = d < c + z;
-            Vector3 raw = d > 1e-4f ? v / d : (st.active ? st.dir : Vector3.down);
-            if (!st.active)
+            int n = pos.Length; float c = EyeClear, z = EyeClearSoft;
+            // 劍柄 (手腕 ~ 控制器前 HiltFront) 離頭顯最近的點, 相對頭顯
+            Vector3 Rel(int i)
             {
-                if (!near) return wrist;
-                st.active = true; st.dir = raw;
+                Vector3 ab = rot[i] * Vector3.forward * (HumanModel.PommelOffset + HiltFront);
+                return pos[i] + ab * Mathf.Clamp01(Vector3.Dot(headPos[i] - pos[i], ab) / ab.sqrMagnitude) - headPos[i];
             }
-            else st.dir = TurnToward(st.dir, raw, (near ? PushTurnRate : PushFarRate) * dt).normalized;
-            if (!near && Vector3.Angle(st.dir, raw) < 2f) { st.active = false; return wrist; }
-            float want = near ? c + z * Mathf.Exp((d - c) / z - 1f) : d;
-            // 把劍柄最近點放到 eye + dir * want (dir = raw 時就是原本沿 v 推 want - d)
-            wrist += st.dir * want - v;
-            // 推完再檢查一次 (劍柄最近點可能換位置), 只沿目前方向補
-            s = Mathf.Clamp01(Vector3.Dot(eye - wrist, ab) / ab.sqrMagnitude);
-            v = wrist + ab * s - eye; d = v.magnitude;
-            if (d < c + z && d > 1e-4f)
+            // 沿 e 要推多遠才夠: |v + m e| = want (d = c + z 時 want = d, 斜率 1 平滑接上)
+            float Need(Vector3 v, Vector3 e)
             {
-                float want2 = c + z * Mathf.Exp((d - c) / z - 1f);
-                wrist += v / d * (want2 - d);
+                float d = v.magnitude; if (d >= c + z) return 0f;
+                float want = c + z * Mathf.Exp((d - c) / z - 1f), k = Vector3.Dot(v, e);
+                return Mathf.Max(0f, -k + Mathf.Sqrt(Mathf.Max(0f, k * k - d * d + want * want)));
             }
-            return wrist;
+            var dirs = new List<Vector3>();
+            for (int az = 0; az < 360; az += 30) foreach (float el in new[] { 0f, 30f, 60f })
+                dirs.Add(Quaternion.AngleAxis(az, Vector3.forward) * new Vector3(Mathf.Cos(el * Mathf.Deg2Rad), 0f, Mathf.Sin(el * Mathf.Deg2Rad)));   // 只往前方 / 旁邊 / 上下推, 不往後推進臉裡
+            dirs.Add(Vector3.forward);
+
+            int w = Mathf.Max(1, Mathf.RoundToInt(EyeEase / dt)), join = Mathf.RoundToInt(0.06f / dt);
+            for (int i = 0; i < n;)
+            {
+                if (Rel(i).magnitude >= c + z) { i++; continue; }
+                int s = i, e = i;   // 一段: 中間離開不到 0.06 秒的算同一段
+                for (int j = i + 1; j < n && j - e <= join; j++) if (Rel(j).magnitude < c + z) e = j;
+                // 整段用同一個方向, 挑推最少的; 差不多時往手自己那一側
+                Vector3 best = Vector3.forward; float bestCost = float.MaxValue;
+                foreach (var d in dirs)
+                {
+                    float mx = 0f, sum = 0f;
+                    for (int j = s; j <= e; j++) { float q = Need(Rel(j), d); mx = Mathf.Max(mx, q); sum += q; }
+                    float cost = mx + 0.3f * sum / (e - s + 1) - 0.01f * d.x * side;
+                    if (cost < bestCost) { bestCost = cost; best = d; }
+                }
+                // 先往前後各撐開 w 幀取最大, 再用同樣寬度的 Hann 窗平均: 平滑而且每一幀都不會推得比需要的少
+                int a = Mathf.Max(0, s - 2 * w), b = Mathf.Min(n - 1, e + 2 * w), len = b - a + 1;
+                var need = new float[len]; var ext = new float[len];
+                for (int j = a; j <= b; j++) need[j - a] = j >= s && j <= e ? Need(Rel(j), best) : 0f;
+                for (int j = 0; j < len; j++) for (int k = Mathf.Max(0, j - w); k <= Mathf.Min(len - 1, j + w); k++) ext[j] = Mathf.Max(ext[j], need[k]);
+                for (int j = 0; j < len; j++)
+                {
+                    float acc = 0f, ws = 0f;
+                    for (int k = -w; k <= w; k++) { float h = 0.5f + 0.5f * Mathf.Cos(Mathf.PI * k / (w + 1)); ws += h; if (j + k >= 0 && j + k < len) acc += h * ext[j + k]; }
+                    pos[a + j] += best * (acc / ws);
+                }
+                i = e + 1;
+            }
         }
 
         /// <summary>
@@ -494,8 +543,7 @@ namespace BotPlay
         {
             switch (t)
             {
-                case NoteData.ScoringType.ChainHead:
-                case NoteData.ScoringType.ChainHeadArcTail: return 85;
+                case NoteData.ScoringType.ChainHead: return 85;
                 case NoteData.ScoringType.ChainLink:
                 case NoteData.ScoringType.ChainLinkArcHead: return 20;
                 case NoteData.ScoringType.Ignore:

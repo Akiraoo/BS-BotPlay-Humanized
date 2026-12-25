@@ -93,6 +93,13 @@ namespace BotPlay
             return LimitForwardSide(isLeft, f, use);
         }
 
+        /// <summary>劍的指向超過真人上限 (p99) 幾度; 沒超過時是負的</summary>
+        public static float OverLimit(bool isLeft, Vector3 f)
+        {
+            float ang = Mathf.Acos(Mathf.Clamp(f.z, -1f, 1f)) * Mathf.Rad2Deg;
+            return ang - Mathf.Min(MaxForwardAngle, LimitAt(P(isLeft), Mathf.Atan2(f.y, f.x) * Mathf.Rad2Deg));
+        }
+
         static float KneeAt(bool isLeft, Vector3 side)
         {
             float lim = Mathf.Min(MaxForwardAngle, LimitAt(P(isLeft), Mathf.Atan2(side.y, side.x) * Mathf.Rad2Deg));

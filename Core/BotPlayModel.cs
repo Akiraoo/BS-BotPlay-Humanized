@@ -40,6 +40,9 @@ namespace BotPlay.Core
             if (templates.tauStep <= 0f) return "揮刀模板時間步長不對";
             foreach (var g in templates.groups)
                 if (g.alpha == null || g.beta == null || g.alpha.Length != g.beta.Length || g.alpha.Length < 2) return "揮刀模板數據不完整";
+            if (templates.fine != null)
+                foreach (var g in templates.fine)
+                    if (g.alpha == null || g.beta == null || g.alpha.Length != g.beta.Length || g.alpha.Length < 2) return "揮刀模板數據不完整";
             if (rollOffsets?.data == null || rollOffsets.data.Length != 2) return "缺少反手扭轉數據";
             return null;
         }
@@ -141,12 +144,40 @@ namespace BotPlay.Core
     public sealed class TemplateSet
     {
         public bool peakAligned;    // 模板是否先對齊每次揮刀各自的最遠點再取中位數 (保留真實幅度)
+        public bool postByNext;     // 收勢 (τ > 0) 是照 "和下一刀的關係" 分組的 (訓練器 v8); 舊模型照上一刀, 轉向時收勢偏大, 生成器要自己縮小
         public float tauStart = -0.70f;
         public float tauStep = 0.02f;
         public List<SwingTemplateData> groups = new List<SwingTemplateData>();
+        /// <summary>
+        /// 按 8 個揮動方向細分的模板 (訓練器 v8): dir = 0=→ 1=↗ 2=↑ 3=↖ 4=← 5=↙ 6=↓ 7=↘, 左手鏡像成右手. 有的話優先用, 沒有的退回 groups.
+        /// 不能混進 groups: 1.5.0 以前的模組用 rel * 10 + dir 當編號, 會查到別的組. 分開放, 舊模組讀新模型時就只用 groups
+        /// </summary>
+        public List<SwingTemplateData> fine;
+        public TurnSet turns;       // 來回揮的折返軌跡樣本 (訓練器 v8)
     }
 
-    /// <summary>揮刀模板: rel = 和上一刀揮動方向的夾角分組 (0=0° 1=45° 2=90° 3=135° 4=180°); dir: 0=下 1=上 2=橫 3=任意</summary>
+    /// <summary>
+    /// 來回揮時兩刀之間的折返軌跡樣本: 真人每次折返都繞一個不一樣的小圈, 取中位數曲線會把圈抹掉 (只剩尖尖的來回), 所以直接存一批真實的 (只留平滑的弧).
+    /// 每一筆 = 這一次和同組中位數路徑的差 (度), 在兩刀之間平均取 samples 點 (含頭尾, 頭尾是 0):
+    ///   along = 沿第一刀的揮動方向, side = 第一刀揮動平面的側向 (右手為準, 左手鏡像)
+    /// </summary>
+    public sealed class TurnSet
+    {
+        public int samples = 17;
+        public List<TurnGroup> groups = new List<TurnGroup>();
+    }
+
+    public sealed class TurnGroup
+    {
+        public int sector;          // 第一刀的揮動方向 (0=→ 2=↑ 4=← 6=↓)
+        public float gap0, gap1;
+        public float[][] along, side;   // [第幾筆][點]
+    }
+
+    /// <summary>
+    /// 揮刀模板: rel = 和相鄰一刀揮動方向的夾角分組 (0=0° 1=45° 2=90° 3=135° 4=180°); dir: 0=下 1=上 2=橫 3=任意 (TemplateSet.fine 裡是 8 個方向).
+    /// 預揮 (τ &lt; 0) 的 "相鄰" 是上一刀, 收勢 (τ &gt; 0) 是下一刀 (postByNext); gap 也一樣
+    /// </summary>
     public sealed class SwingTemplateData
     {
         public int rel;
@@ -155,6 +186,7 @@ namespace BotPlay.Core
         public int n;
         public float[] alpha;   // 度, 沿揮動方向
         public float[] beta;    // 度, 側向 (右手為準)
+        public float[] alphaVar, betaVar;   // 每一刀之間的變化 (度): 一刀 ≈ 中位數 + z * var, 預揮和收勢各自一個 z ~ N(0, 1). 舊模型沒有
     }
 
     /// <summary>反手扭轉偏移: data[手 0=左 1=右][切割方向 0..8][τ], 已乘一致性 R</summary>
@@ -179,7 +211,7 @@ namespace BotPlay.Core
         public PaceStyle pace;
         public SwayStyle sway;       // 頭跟著揮刀晃 + 自己的小晃動 (訓練器 v6)
         public JitterStyle jitter;   // 手的細小抖動 (訓練器 v6)
-        public ArrowFlowStyle arrows; // 有箭頭的方塊轉向時往少轉的方向歪多少 (訓練器 v7)
+        public ArrowFlowStyle arrows; // 有箭頭的方塊實際揮的方向: 轉向時往少轉的方向歪多少 (訓練器 v7), 來回揮時的習慣傾斜 (v8)
     }
 
     /// <summary>
@@ -215,6 +247,18 @@ namespace BotPlay.Core
         public float[] gapEdges;     // 秒, 長度 = 間隔組數 + 1
         public float[] q;
         public float[][] dev;        // [轉向組 * 間隔組數 + 間隔組]
+        // 來回揮 (和上一刀剛好相反) 時, 實際揮的方向固定往哪邊偏 (度, 從玩家看逆時針為正; 訓練器 v8). 一去一回的兩條線因此交叉, 劍繞出 "8" 字的弧而不是原路折返.
+        // [手 0=左 1=右 * 8 + 箭頭方向 cutDirection][欄 0..3], 和同一格裡每一刀的標準差
+        public float[][] back;
+        public float[] backSd;
+
+        /// <summary>來回揮時這一刀往哪邊偏幾度; z = 和平常差幾個標準差. 沒有資料回傳 0</summary>
+        public float Back(bool isLeft, int cutDirection, int lane, float z)
+        {
+            int k = (isLeft ? 0 : 8) + cutDirection;
+            if (back == null || backSd == null || cutDirection < 0 || cutDirection > 7 || k >= back.Length || k >= backSd.Length || back[k] == null || back[k].Length < 4) return 0f;
+            return back[k][Math.Max(0, Math.Min(3, lane))] + z * backSd[k];
+        }
 
         /// <summary>轉向 turnAbs 度、間隔 gap 秒的那一組, 在分位 u 的值; 沒有這一組 (樣本不夠 / 範圍外) 回傳 NaN</summary>
         public float Sample(float turnAbs, float gap, float u)

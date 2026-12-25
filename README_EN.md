@@ -18,12 +18,14 @@ Generate a human-like `.bsor` replay for any selected map in one click and watch
 - **Human motion model**: swing paths, wrist roll, backhand, figure-8 recovery and idle sway are all learned from real BeatLeader replays
   - Wind-up timing follows NJS / JD / RT instead of snapping at the last moment
   - Swing templates grouped by the turn angle between consecutive swings, so tech maps get sensible paths
+  - Back-and-forth swings turn around in a rounded loop (which way it goes follows the player's habit) instead of retracing the same line (trainer v8+); the line through each note stays steady, with no hand jitter added
+  - Speed stays continuous through the cut and swings slow down when there is time, so the saber never stops dead
   - Dot notes pick the smoothest direction with dynamic programming, keeping the flow intact
   - Wrist aim limits (human joint range), a roll spring and arm lag prevent teleports and flips
   - Sabers follow the body when dodging walls; head tilt is kept small so it's comfortable to watch
   - Wall ducks and side dodges, bomb avoidance and angled dot cuts follow real habits; sabers stay out of the head and eyes
 - **Personal habits live in the model**: dot cut angles, up/down preference per row, wall dodge / duck curves and bomb clearance are measured from your replays (and their maps) at training time
-- **Scores come from the motion**: each cut's pre-swing, follow-through and accuracy are measured on the generated saber path instead of a fixed 115; how far away you cut notes (how early) and how far off-center your cuts land are learned from your replays too (trainer v5+)
+- **Scores come from the motion**: every cut is simulated with the game's own hit and scoring rules (matching what the BeatLeader server recomputes); swings that fall short are widened and cuts are steered through the note center; how far away you cut notes (how early) is learned from your replays (trainer v5+)
 - **Models are separate files** (`.apmodel`): swap them, train your own, share them
 - **In-game training** from your own local replays within a chosen date range (the player ID is checked, so only your own replays are used), with optional background retraining as new replays come in
 - **Model info**: trainer version, date range, filters, BeatLeader / ScoreSaber star distribution and more, with no player ID

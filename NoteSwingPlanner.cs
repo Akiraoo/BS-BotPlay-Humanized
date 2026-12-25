@@ -42,7 +42,9 @@ namespace BotPlay
         public const float MaxAvgSpeed = 2400f;      // 單段揮動平均角速度上限(度/秒), 間隔太短時用它壓縮角度
         public const float NominalPreTime = 0.09f;   // 間隔充足時的預揮時長
         public const float NominalPostTime = 0.07f;  // 間隔充足時的後揮時長
-        public const float ChainGap = 0.16f;         // 方向一致且間隔 <= 此值 -> 一刀連打(滑塊/疊塊)
+        // 方向一致且間隔 <= 此值 -> 一刀連打(滑塊/疊塊). 本人 260 份回放, 位置沿著揮的方向、方向一致的兩刀: 間隔 50 ms 以內 0~1% 中間有拉回 (一刀帶過),
+        // 110 ms 以上 92~100% 有拉回 (分開兩刀). 原本 0.16: 0.12~0.15 s 的兩刀被當成一刀慢慢拖過去, 後一刀幾乎沒有前揮
+        public static float ChainGap = 0.09f;
         public const float DotChainGap = 0.02f;      // 點塊(無箭頭): 間隔 <= 此值才沿用上一刀方向(疊塊), 否則上下交替
         public const float ForceChainGap = 0.02f;    // 間隔小於此值 -> 不管方向, 強制一刀打完
         public const float ChainAlign = 0.8f;        // 兩塊切割方向點積 >= 此值才算"同向"
@@ -172,7 +174,19 @@ namespace BotPlay
                                                    IsSliderTail(notes[i - 1], note, dir[i - 1], gap, d))));
             }
 
-            if (noArrows) PlanNoArrowStrokes(notes, dir, chained);
+            if (noArrows)
+            {
+                PlanNoArrowStrokes(notes, dir, chained);
+                // 同時的方塊照揮的方向排先後 (SortStacks 排的時候還不知道方向), 不然劍要倒著切回去
+                for (int i = 0; i < n;)
+                {
+                    int e = i;
+                    while (e + 1 < n && Mathf.Abs(notes[e + 1].time - notes[i].time) < 1e-4f) e++;
+                    Vector3 d = dir[i];
+                    if (e > i) notes.Sort(i, e - i + 1, Comparer<NoteData>.Create((a, b) => Vector3.Dot(BotPlayMath.GetNotePos(a), d).CompareTo(Vector3.Dot(BotPlayMath.GetNotePos(b), d))));
+                    i = e + 1;
+                }
+            }
             return notes;
         }
 
@@ -192,9 +206,14 @@ namespace BotPlay
         public static float MaxTotalTilt = 40f;
         /// <summary>
         /// 照遊戲判定會切錯 / 漏的方塊 (MotionGenerator 生成完模擬出來的): 重新規劃時這幾刀用保守的切法 ——
-        /// 在方塊時間切 (不提早)、不照箭頭轉向歪、不躲頭歪
+        /// 在方塊時間切 (不提早)、不照箭頭轉向歪、不躲頭歪、不放慢、不加每刀的變化
         /// </summary>
         public static readonly HashSet<NoteData> SafeNotes = new HashSet<NoteData>(new BotPlayMath.RefEq());
+        /// <summary>
+        /// 保守切法還是切錯 / 漏的: 上一刀收完就提早把劍帶到這一刀的預備位置 (間隔的前半段就到), 前面的炸彈也不用最小偏移躲, 而且揮小一點 (HardSwing).
+        /// 不然劍會被炸彈擋在另一側甚至繞到背後 (那裡關節轉不過去, 會被拖慢), 炸彈過完才甩過來, 來不及. 少拿幾分也要切到
+        /// </summary>
+        public static readonly HashSet<NoteData> SafeNotesHard = new HashSet<NoteData>(new BotPlayMath.RefEq());
 
         /// <summary>
         /// 箭頭轉向: 和上一刀比要轉向時, 實際揮的方向往"少轉"那邊歪 (遊戲 ±60° 內都算切對). 真人轉 90° 間隔 0.2 s 時中位歪 16°, 前 10% 歪 40° 以上;
@@ -203,6 +222,11 @@ namespace BotPlay
         /// </summary>
         public static bool ArrowFlow = true;
         public static float ArrowFlowScale = 1f;
+        public static float HardSwing = 0.6f;      // SafeNotesHard 的預揮和前一刀的收勢縮成幾倍
+        // 每一刀提早多少切、轉向時歪多少, 在模型學到的分佈裡只取中間這麼多 (1 = 照真人的分散程度, 0 = 每一刀都一樣).
+        // 作者的決定 (2026-12-25): 切的路徑要穩定, 反應慢了 / 切歪了的那些不用學
+        public static float CutSpread = 0.3f;
+        public static float BackLeanScale = 1f;     // 來回揮的習慣傾斜 (style.arrows.back) 照幾倍做
         public static float ArrowFlowMax = 30f;     // 最多歪這麼多 (平滑 / 手臂動作還會再多偏 10~20°, 試過 40: 實際偏到 51°, 太接近 60° 的判定)
 
         static float[] PlanArrowFlow(List<NoteData> notes, List<NoteData> bombs, Vector3 wristPos, bool isLeft)
@@ -216,7 +240,7 @@ namespace BotPlay
             bool any = false;
             for (int i = 1; i < n; i++)
             {
-                float u = (float)rng.NextDouble();
+                float u = 0.5f + ((float)rng.NextDouble() - 0.5f) * CutSpread;
                 if (chained[i] || !HasDirection(sorted[i]) || SafeNotes.Contains(sorted[i])) continue;
                 // 一刀切好幾顆 (疊塊 / 滑塊) 不歪: 方塊沿著箭頭排成一線, 歪了切面就碰不到後面那幾顆 (APT E+ 離中心 20~30 cm)
                 if (i + 1 < n && chained[i + 1]) continue;
@@ -225,6 +249,14 @@ namespace BotPlay
                 a.z = 0f; b.z = 0f;
                 if (a.sqrMagnitude < 1e-6f || b.sqrMagnitude < 1e-6f) continue;
                 float turn = Mathf.Atan2(a.x * b.y - a.y * b.x, a.x * b.x + a.y * b.y) * Mathf.Rad2Deg;   // a -> b 的有號角 (逆時針為正)
+                if (Mathf.Abs(turn) < 22.5f)
+                {
+                    // 來回揮: 一去一回各自往習慣的方向偏一點, 兩條線交叉, 劍繞成弧而不是原路折返
+                    float z = Mathf.Clamp((float)Gauss(rng), -1.5f, 1.5f) * LeanVariation * BotPlayMath.SmoothStep((gap - 0.15f) / 0.25f);
+                    float lean = af.Back(isLeft, (int)sorted[i].cutDirection, Mathf.RoundToInt(BotPlayMath.NoteGrid(sorted[i]).x), z) * BackLeanScale * BotPlayMath.SmoothStep((gap - 0.05f) / 0.10f);
+                    if (lean != 0f) { tilt[i] = Mathf.Clamp(lean, -ArrowFlowMax, ArrowFlowMax); any = true; }
+                    continue;
+                }
                 float dev = af.Sample(Mathf.Abs(turn), gap, u);
                 if (float.IsNaN(dev) || Mathf.Abs(turn) < 22.5f) continue;
                 // 往多轉那邊歪的不照做 (真人那種多半是下一刀的關係, 生成器照做只會繞更大圈)
@@ -367,45 +399,9 @@ namespace BotPlay
                 // 反應時間限制: 方塊出現後還要一點時間才看得到/反應過來, 預揮最遠點不能比這更早.
                 // 太早的話把模板的預揮部分在時間上壓縮 (RT 由 NJS / JD 算出, 見 BotPlayGenerator)
                 int s0 = strokes[k][0];
-                float lead = SwingTemplates.PreExtremeLead(relPrev[k], SwingTemplates.DirClass(dir[s0]), gapPrev[k]);
+                float lead = SwingTemplates.PreExtremeLead(relPrev[k], SwingTemplates.DirKey(dir[s0], isLeft), gapPrev[k]);
                 float maxLead = Mathf.Max(MinPreLead, ReactionTime - PerceptionDelay);
                 preScale[k] = lead > maxLead ? lead / maxLead : 1f;
-            }
-
-            // 幅度下限: 模板來自本人的資料, 本人很少打很密的譜, 間隔 0.06~0.1 s 的來回揮模板只到 ±60° 左右,
-            // 前揮到不了計分要的 100° (Electric Butterfly E+ 13.7★: 前揮平均 57/70, 世界前幾名 69.9/70, 揮動範圍約 150°, 峰值 6000°/s).
-            // 不夠時把這一筆的預揮 / 收勢角度按比例放大, 但兩刀之間的平均角速度不超過 MaxFastSpeed
-            var preGain = new float[m]; var postGain = new float[m];
-            for (int k = 0; k < m; k++)
-            {
-                preGain[k] = postGain[k] = 1f;
-                if (!AmpFloor) continue;
-                // 附近有炸彈時不放大: 揮大了容易碰到炸彈, 躲炸彈的偏移會把命中拉歪 (visions E+ 2:48 離中心 1 m)
-                if (BombNoAmp && bombs != null && bombs.Count > 0)
-                {
-                    float a0 = sStart[k] - 0.3f, a1 = sEnd[k] + 0.3f; bool near = false;
-                    foreach (var bb in bombs) if (bb.time >= a0 && bb.time <= a1) { near = true; break; }
-                    if (near) continue;
-                }
-                int dPre = SwingTemplates.DirClass(dir[strokes[k][0]]), dPost = SwingTemplates.DirClass(dir[strokes[k][1]]);
-                if (k > 0 && relPrev[k] >= SwingTemplates.Rel135 && gapPrev[k] <= FloorMaxGap)
-                {
-                    float half = 0.5f * gapPrev[k];
-                    float ext = SwingTemplates.Extreme(relPrev[k], dPre, gapPrev[k], -1, half / Mathf.Max(1f, preScale[k]) * preScale[k]);
-                    // 兩個方塊離得遠 (例如左下 -> 右上) 時, 從最遠點回來本來就多轉了兩者之間的角度, 不用再放大那麼多;
-                    // 不扣的話整段要轉的角度太大, 劍趕不上命中 (visions E+ 2:48 命中時還指著上一個方塊)
-                    float sep = Vector3.Angle(v[strokes[k - 1][1]], v[strokes[k][0]]);
-                    float want = Mathf.Min(FloorPreAngle - sep, MaxFastSpeed * half);
-                    if (ext > 1f && ext < want) preGain[k] = Mathf.Min(MaxAmpGain, want / ext);
-                }
-                if (k + 1 < m && relNext[k] >= SwingTemplates.Rel135 && gapNext[k] <= FloorMaxGap)
-                {
-                    float half = 0.5f * gapNext[k];
-                    float ext = SwingTemplates.Extreme(relNext[k], dPost, gapNext[k], +1, half);
-                    float sep = Vector3.Angle(v[strokes[k][1]], v[strokes[k + 1][0]]);
-                    float want = Mathf.Min(FloorPostAngle - sep, MaxFastSpeed * half);
-                    if (ext > 1f && ext < want) postGain[k] = Mathf.Min(MaxAmpGain, want / ext);
-                }
             }
 
             // ---------- 4. 用真人揮刀模板生成統一的關鍵幀軌道 ----------
@@ -434,25 +430,58 @@ namespace BotPlay
             // 進出的劍速只有 6~10 m/s; 套一般的預揮 / 收勢模板會在頭尾猛甩一下 (30~40 m/s). 頭尾的幅度縮小
             // (一般的鏈條也是好幾個方塊一刀, 但那是 1 個鏈條頭 + 切片, 真人照樣大力揮: 只數普通方塊)
             float Amp(int k) => IsStrip(notes, strokes[k][0], strokes[k][1]) ? StripSwingAmp : 1f;
-            // 收勢縮小 (PostScale), 但下排往上揮不動: 那一刀自己的收勢, 和接到它之前那一刀的收勢 (往下壓到底才有足夠的預揮)
+            // 舊模型的收勢要縮小 (PostScale), 但下排往上揮不動: 那一刀自己的收勢, 和接到它之前那一刀的收勢 (往下壓到底才有足夠的預揮)
             bool LowUp(int i) => BotPlayMath.NoteGrid(notes[i]).y < 0.5f && dir[i].y > 0.5f;
-            var postScale = new float[m];
+            var shrinkPost = new bool[m];
             for (int k = 0; k < m; k++)
-                postScale[k] = LowUp(strokes[k][1]) || (k + 1 < m && LowUp(strokes[k + 1][0])) ? 1f : PostScale;
+                shrinkPost[k] = !SwingTemplates.PostByNext && !LowUp(strokes[k][1]) && !(k + 1 < m && LowUp(strokes[k + 1][0]));
+            // 每一刀的揮幅 / 弧度都和一般的刀差一點 (差多少是模型學到的), 不然每次來回都走一模一樣的路. 同一張譜每次生成都一樣
+            float[] zPreA = new float[m], zPreB = new float[m], zPostA = new float[m], zPostB = new float[m];
+            bool[] safeStroke = new bool[m], hardStroke = new bool[m];
+            for (int k = 0; k < m; k++)
+                for (int i = strokes[k][0]; i <= strokes[k][1]; i++) { safeStroke[k] |= SafeNotes.Contains(notes[i]); hardStroke[k] |= SafeNotesHard.Contains(notes[i]); }
+            if (SwingVariation > 0f)
+                for (int k = 0; k < m; k++)
+                {
+                    if (safeStroke[k] || strokes[k][1] > strokes[k][0]) continue;   // 一刀切好幾顆的要走得準, 不加變化
+                    var rng = new System.Random(unchecked(Mathf.RoundToInt(notes[strokes[k][0]].time * 1000f) * 397 ^ (isLeft ? 9173 : 40503)));
+                    // 間隔短的來回沒有餘裕: 弧再彎一點, 切中前就還在橫移, 前揮不算數
+                    float Z(float gap) => Mathf.Clamp((float)Gauss(rng), -1.5f, 1.5f) * SwingVariation * BotPlayMath.SmoothStep((gap - 0.15f) / 0.25f);
+                    zPreA[k] = Z(gapPrev[k]); zPreB[k] = Z(gapPrev[k]); zPostA[k] = Z(gapNext[k]); zPostB[k] = Z(gapNext[k]);
+                }
             void PreAB(int k, float t, out float a, out float b)
             {
                 int i = strokes[k][0];
-                SwingTemplates.Eval(relPrev[k], SwingTemplates.DirClass(dir[i]), gapPrev[k], (t - sStart[k]) * preScale[k], out a, out b);
-                float g = Amp(k); a *= g * preGain[k]; b *= g;
+                SwingTemplates.Eval(relPrev[k], SwingTemplates.DirKey(dir[i], isLeft), gapPrev[k], (t - sStart[k]) * preScale[k] * (safeStroke[k] ? SwingTemplates.FullSpeed(gapPrev[k]) : 1f), out a, out b, zPreA[k], zPreB[k]);
+                float g = Amp(k) * (hardStroke[k] ? HardSwing : 1f); a *= g; b *= g;
             }
             void PostAB(int k, float t, out float a, out float b)
             {
                 int i = strokes[k][1];
-                SwingTemplates.Eval(relNext[k], SwingTemplates.DirClass(dir[i]), gapNext[k], t - sEnd[k], out a, out b);
-                float g = Amp(k); a *= g * postGain[k] * postScale[k]; b *= g;
+                SwingTemplates.Eval(relNext[k], SwingTemplates.DirKey(dir[i], isLeft), gapNext[k], t - sEnd[k], out a, out b, zPostA[k], zPostB[k]);
+                if (shrinkPost[k] && a > 0f) a = SoftShrink(a);
+                float g = Amp(k) * (k + 1 < m && hardStroke[k + 1] ? HardSwing : 1f); a *= g; b *= g;
             }
             // 預揮視窗: 從最遠點再往前留一點準備時間
-            float PreWindow(int k) => Mathf.Min(0.75f, SwingTemplates.PreExtremeLead(relPrev[k], SwingTemplates.DirClass(dir[strokes[k][0]]), gapPrev[k]) / preScale[k] + 0.15f);
+            float PreWindow(int k) => Mathf.Min(0.75f, SwingTemplates.PreExtremeLead(relPrev[k], SwingTemplates.DirKey(dir[strokes[k][0]], isLeft), gapPrev[k]) / preScale[k] + 0.15f);
+            var turn = new SwingTemplates.TurnPick[m];   // 來回揮的折返要加多少弧 (PlanTurns)
+            Vector3 WithTurn(int k, float u, Vector3 f)
+            {
+                var q = turn[k];
+                if (!q.on) return f;
+                float al = 0f, si = 0f;
+                if (q.group != null)
+                {
+                    SwingTemplates.EvalTurn(q.group, q.pick, u, out al, out si);
+                    float calm = q.scale * BotPlayMath.SmoothStep(Mathf.Min(u, 1f - u) / q.calm); al *= calm; si *= calm * side;
+                }
+                si += q.loop * Mathf.Sin(2f * Mathf.PI * u);
+                Vector3 e = Vector3.Cross(q.normal, f);
+                if (e.sqrMagnitude < 0.04f) return f;   // 劍幾乎和側向平行: 方向不可靠
+                e.Normalize();
+                Vector3 s = Vector3.Cross(f, e);
+                return (f + e * Mathf.Tan(al * Mathf.Deg2Rad) + s * Mathf.Tan(si * Mathf.Deg2Rad)).normalized;
+            }
             Vector3 PreDir(int k, float t) { PreAB(k, t, out float a, out float b); return FrameDir(strokes[k][0], a, b); }
             Vector3 PostDir(int k, float t) { PostAB(k, t, out float a, out float b); return FrameDir(strokes[k][1], a, b); }
             // 長間隔/第一刀之前/最後一刀之後: 後揮結束後就停在原地 (模板在 +0.4s 之後保持不變, 只有待機微動在晃),
@@ -483,13 +512,15 @@ namespace BotPlay
                 // (離線對比真人 replay: 原本在下一筆座標系裡對角度插值, tech 常見的 90° 轉向在中段會偏 89°;
                 //  直接球面插值後中段誤差降到約 30°, 和真人自己兩次遊玩之間的差異相當)
                 float u = (t - sEnd[k]) / Mathf.Max(1e-4f, sStart[k + 1] - sEnd[k]);
+                if (hardStroke[k + 1]) u = Mathf.Min(1f, u * 2f);
                 float w = BotPlayMath.SmoothStep((u - BlendDelay) / (1f - BlendDelay));
                 // 收勢和預揮的夾角在間隔中途可能跨過 180° (例如連續下切: 收勢朝後下方, 預揮從後上方來),
                 // 最短弧的中點會一下從前方換到後方, 劍一幀內翻過去 (ranked 批次: 一幀 25~30 m/s).
                 // 所以插值經過的中間點 (控制點) 跨關鍵幀記住, 每秒最多轉 RouteTurnRate 度, 換邊時是平滑地繞過去.
                 // 控制點跟得上時就是原本的最短弧
                 Vector3 fPre = FrameDir(nextS, qa, qb);
-                if ((Legacy & 4) != 0) return Vector3.Slerp(fPost, fPre, w).normalized;
+                float u0 = (t - sEnd[k]) / Mathf.Max(1e-4f, sStart[k + 1] - sEnd[k]);
+                if ((Legacy & 4) != 0) return WithTurn(k, u0, Vector3.Slerp(fPost, fPre, w).normalized);
                 Vector3 a0 = fPost.normalized, b0 = fPre.normalized;
                 // 目標控制點 = 最短弧的中點 (前方是炸彈飛來的方向, 不刻意從前面繞; 真人的模板本來就多半從後方 / 側面接過去).
                 // 兩端幾乎相反時中點不穩定: 沿用上一幀的控制點
@@ -516,8 +547,29 @@ namespace BotPlay
                 Vector3 r = Vector3.Slerp(Vector3.Slerp(a0, c, w), Vector3.Slerp(c, b0, w), w).normalized;
                 if (DebugKeysTo > DebugKeysFrom && t >= DebugKeysFrom && t <= DebugKeysTo)
                     Plugin.Log?.Info($"dirat {(isLeft ? "L" : "R")} t={t:F4} k={k} post=({pa:F1},{pb:F1}) pre=({qa:F1},{qb:F1}) w={w:F2} c={c} target={target} r={r}");
-                return r;
+                return WithTurn(k, u0, r);
             }
+
+            // 來回揮的折返: 去和回至少隔開 LoopWidth (固定的弧, 每一刀一樣), 再加一點真人的折返軌跡 (每次抽不同的一條). 重做 / 保守切法的刀不加
+            for (int k = 0; k + 1 < m; k++)
+            {
+                float gap = sStart[k + 1] - sEnd[k];
+                if (relNext[k] != SwingTemplates.RelBack || gap > TurnMaxGap || safeStroke[k] || safeStroke[k + 1] || Amp(k) < 1f || Amp(k + 1) < 1f) continue;
+                int ia = strokes[k][1], ib = strokes[k + 1][0];
+                Vector3 nn = (Vector3.Cross(v[ia], dir[ia]).normalized - Vector3.Cross(v[ib], dir[ib]).normalized).normalized;
+                float ease = BotPlayMath.SmoothStep((gap - 0.08f) / 0.12f);
+                // 去 (1/4 處) 和回 (3/4 處) 在側向上差幾度. 兩刀在不同欄時本來就隔得開, 不用再加
+                float Off(float u) => Mathf.Asin(Mathf.Clamp(Vector3.Dot(DirAt(sEnd[k] + u * gap), nn), -1f, 1f)) * Mathf.Rad2Deg;
+                float sep = Off(0.25f) - Off(0.75f), want = LoopWidth * ease;
+                // 本來就偏一邊的照原來那邊; 幾乎重疊的照真人的習慣: 去的時候靠外側, 回來靠內側 (左右揮: 去的時候靠下)
+                float outward = Mathf.Abs(nn.x) > 0.3f ? (isLeft ? -nn.x : nn.x) : -nn.y;
+                float sgn = Mathf.Abs(sep) > 2f ? Mathf.Sign(sep) : outward >= 0f ? 1f : -1f;
+                var pick = new SwingTemplates.TurnPick { on = true, normal = nn, calm = Mathf.Min(0.35f, TurnCalm / gap), scale = TurnScale * ease, loop = Mathf.Abs(sep) < want ? 0.5f * (want * sgn - sep) : 0f };
+                pick.group = TurnScale > 0f ? SwingTemplates.Turn(SwingTemplates.DirKey(dir[ia], isLeft), gap) : null;
+                if (pick.group != null) pick.pick = new System.Random(unchecked(Mathf.RoundToInt(notes[ia].time * 1000f) * 733 ^ (isLeft ? 59 : 61))).Next(pick.group.along.Length);
+                turn[k] = pick;
+            }
+            lastK = -1; lastC = Vector3.zero; lastT = 0f;
 
             // 關鍵幀時刻: 均勻網格 (筆畫內部除外) + 命中幀 + 每筆一個結束幀
             var keyTimes = new List<(float t, byte tag)>();
@@ -554,6 +606,8 @@ namespace BotPlay
             if (bombs != null && bombs.Count > 0)
             {
                 int found = 0;
+                BombAvoider.SafeHits.Clear(); BombAvoider.HardHits.Clear();
+                if (SafeNotes.Count > 0) for (int i = 0; i < n; i++) if (SafeNotesHard.Contains(notes[i])) BombAvoider.HardHits.Add(hitT[i]); else if (SafeNotes.Contains(notes[i])) BombAvoider.SafeHits.Add(hitT[i]);
                 for (int pass = 0; pass < 2; pass++)
                 {
                     int c = BombAvoider.Apply(track, notes, bombs, wristPos, isLeft);
@@ -658,7 +712,7 @@ namespace BotPlay
         /// 抽樣照做, 讓其他隨機數 (深度等) 不變. ApModelTool generate --cut-offset 1 可以生成照習慣的版本
         /// </summary>
         public static float CutOffsetScale = 0f;
-        public static float MinDepth = 0.8f, MinStackDepth = 1.4f;
+        public static float MinDepth = 0.8f, MinStackDepth = 1.4f;   // 切的時候方塊至少離多遠 (米): 單塊 / 一刀好幾塊
         /// <summary>
         /// 方塊中心在 note.time 時的 z (米). 原本用炸彈的 0.72, 但方塊不一樣: 本人 12 份回放的切點 z = 0.88~0.90 + NJS × (方塊時間 - 切的時間),
         /// 用伺服器重算 bot 115 E+ 的切面距離校準, 0.90 最吻合 (本機算的和伺服器平均差 0.7 cm). 用 0.72 的話瞄準點比方塊近 0.14~0.17 m, 劍身斜著指過去, 切面偏離真正的中心幾公分
@@ -666,10 +720,9 @@ namespace BotPlay
         /// </summary>
         public static float NoteZ0 = 0.90f;
         /// <summary>一刀切好幾塊時, 劍掃過去的角速度 (度/秒): 幾乎同時的方塊照夾角錯開命中時間</summary>
-        public static float StackSweepRate = 1500f;
-        /// <summary>false = 只有照遊戲判定會切錯 / 漏的那幾刀才錯開 (全部錯開時 9 張譜平均準度不變, 但個別譜 ±0.3~0.5)</summary>
-        public static bool StaggerAll = false;   // 切的時候方塊至少離多遠 (米): 單塊 / 一刀好幾塊
-
+        public static float SweepRate = 1500f;
+        const float SweepEarly = 0.6f, MaxSweepLead = 0.10f;   // 攤開的時間往前的比例; 第一塊最多提早這麼久 (秒)
+        const float SweepAcross = 0.85f;                       // 兩塊的連線和揮的方向幾乎垂直 (連線在切面法線上的分量超過這個): 不攤開
         /// <summary>
         /// 按模型的 style.cuts 決定每一刀: 命中時間 hitT (提早切), 方塊在那時的中心 center, 劍要穿過的點 aim (中心 - 偏移 × 法線).
         /// 同一筆 (一刀連打) 用同一個深度和偏移. 深度相鄰兩筆照模型的相關係數連續變化 (高斯 copula, AR(1)).
@@ -696,7 +749,7 @@ namespace BotPlay
             {
                 int i0 = st[0], i1 = st[1];
                 double z = rho * zPrev + Math.Sqrt(1 - rho * rho) * Gauss(rng); zPrev = z;
-                float depth = cs.Sample(cs.depth[h], (float)NormalCdf(z));
+                float depth = cs.Sample(cs.depth[h], 0.5f + ((float)NormalCdf(z) - 0.5f) * CutSpread);
                 // 一刀切好幾塊 (疊塊 / 斜對角) 時方塊離得越近, 從手腕看兩塊的夾角越大, 劍要在同一瞬間掃過去 (ranked 批次: 深度 0.8 m 時劍速 90 m/s).
                 // 這時至少在 MinStackDepth 切 (接近舊版固定的 1.5 m); 單塊也不要近過 MinDepth
                 bool multi = false; for (int i = i0 + 1; i <= i1; i++) if (Vector3.Distance(BotPlayMath.GetNotePos(notes[i]), BotPlayMath.GetNotePos(notes[i0])) > 0.3f) { multi = true; break; }
@@ -712,17 +765,23 @@ namespace BotPlay
                 if (table == null) table = cs.offsetAll?[h];
                 float off = cs.Sample(table, (float)rng.NextDouble()) * CutOffsetScale;
                 Vector3 wb = isLeft ? BotPlayMath.LeftWristBase : BotPlayMath.RightWristBase;
+                // 一刀切好幾塊而且離得遠 (疊塊 / 滑塊; 4 塊只差 14 ms, 從手腕看橫跨 120°): 劍不能同一瞬間指著兩個地方, 照方塊時間切的話
+                // 劍會先停在第一塊旁邊等, 再一瞬間掃過去 (前揮斷掉, 6000°/s). 真人是順順掃過去: 前面的早一點切、後面的晚一點切.
+                // 照掃劍的速度 SweepRate 把時間攤開, 多出來的時間 SweepEarly 往前、其餘往後
+                hitT[i0] = 0f;
+                for (int i = i0 + 1; i <= i1; i++)
+                {
+                    Vector3 pa = BotPlayMath.GetNotePos(notes[i - 1]), pb = BotPlayMath.GetNotePos(notes[i]);
+                    // 只算沿著揮的方向的部分: 左右並排兩塊同時往上切時, 劍要從中間一次帶過, 攤開會變成橫移 (方向錯)
+                    float across = (pb - pa).sqrMagnitude > 1e-6f ? Mathf.Abs(Vector3.Dot((pb - pa).normalized, axis[i])) : 1f;
+                    float need = across < SweepAcross ? Vector3.Angle(pa - wb, pb - wb) * Mathf.Sqrt(1f - across * across) / SweepRate : 0f;
+                    hitT[i] = Mathf.Max(hitT[i - 1] + need, notes[i].time - notes[i0].time);   // 先放 "第一塊之後多久"
+                }
+                float extra = hitT[i1] - (notes[i1].time - notes[i0].time), start = notes[i0].time - lead;
+                if (extra > 0f && !safe) start -= Mathf.Clamp(extra * SweepEarly, 0f, Mathf.Max(0f, Mathf.Min(start - prevEnd - 0.005f, MaxSweepLead - lead)));
                 for (int i = i0; i <= i1; i++)
                 {
-                    hitT[i] = notes[i].time - lead;
-                    // 一刀切好幾塊而且幾乎同時 (疊塊 / 同一拍分開的兩塊): 劍要掃過去, 不能同一瞬間指著兩個地方 (Demon's Shot 230.18 兩塊相距 1.3 m, 劍只有 1 m).
-                    // 照從手腕看過去的夾角 / StackSweepRate 錯開命中時間 (照遊戲判定會出錯的那幾刀才做)
-                    if (i > i0 && (safe || StaggerAll))
-                    {
-                        Vector3 pa = BotPlayMath.GetNotePos(notes[i - 1]) - wb, pb = BotPlayMath.GetNotePos(notes[i]) - wb;
-                        float need = Vector3.Angle(pa, pb) / StackSweepRate;
-                        if (hitT[i] - hitT[i - 1] < need) hitT[i] = hitT[i - 1] + need;
-                    }
+                    hitT[i] += start;
                     float li = notes[i].time - hitT[i];
                     // 深度習慣 (depth) 是照訓練器的 0.72 + NJS × 提早 換算的, 只用來決定提早多少; 方塊實際的位置要用 NoteZ0
                     Vector3 c = BotPlayMath.GetNotePos(notes[i]); c.z = NoteZ0 + li * BombAvoider.BombSpeed;
@@ -814,17 +873,26 @@ namespace BotPlay
         }
         const float ViaDotStart = -0.5f;   // 夾角超過 120° 才開始偏向 hint 那側
         public static int Legacy = 0;   // debug: 位元 1 = 關鍵幀用 Quaternion.Slerp, 2 = 躲炸彈過渡不繞前方, 4 = 收勢->預揮 直接 Slerp
-        public static float StripSwingAmp = 0.3f;
-        public static bool AmpFloor = true;
-        public static bool BombNoAmp = false;   // 舊版: 附近有炸彈時不放大幅度 (炸彈碰撞範圍很小, 不需要)
-        public static float FloorPreAngle = 115f;    // 預揮至少這麼大 (計分要 100°, 之後的平滑會吃掉一些)
-        // 收勢模板的角度縮放. 模板照原樣時收勢約 120°, 真人約 76°: tech 轉向時劍甩過頭頂往後指, 下一刀只能從後面繞回來
-        // (Zombies E+ 左手 ↑ 接 ←: 真人兩刀間轉 181°, 生成器 349°). 0.75: 繞圈大致消失, 分數少 0.3~0.5%; 0.6 少 0.7~1.2%
+        public static float StripSwingAmp = 0.3f;   // 長串頭尾的預揮 / 收勢幅度 (相對一般模板)
+        // 舊模型 (訓練器 v7 以前) 收勢的縮放: 模板照原樣時收勢約 120°, 真人約 76°: tech 轉向時劍甩過頭頂往後指, 下一刀只能從後面繞回來
+        // (Zombies E+ 左手 ↑ 接 ←: 真人兩刀間轉 181°, 生成器 349°). 0.75: 繞圈大致消失, 分數少 0.3~0.5%; 0.6 少 0.7~1.2%.
+        // 大的收勢才縮小, 剛切完那一段不動 (SoftShrink): 原本直接乘上去, 切中的那一瞬間劍速掉 25%, 看起來像揮到一半急停.
+        // v8 的模型收勢是照下一刀分組學的, 轉向時本來就收得小, 不用縮
         public static float PostScale = 0.75f;
-        public static float FloorPostAngle = 115f;   // 來回揮時收勢就是下一刀的預揮, 一樣大
-        public static float MaxFastSpeed = 4500f;    // 放大後半個間隔內的平均角速度上限 (度/秒); 世界前幾名在 16 NPS 的段落峰值約 6000
-        public static float MaxAmpGain = 2.2f;
-        public static float FloorMaxGap = 0.15f;     // 只放大間隔這麼短的來回揮 (更長的間隔本人的模板已經夠大, 再放大只會多出猛甩)   // 長串頭尾的預揮 / 收勢幅度 (相對一般模板)
+        const float ShrinkAt = 110f;   // 收勢這麼大時剛好縮成 PostScale 倍
+        static float SoftShrink(float a)
+        {
+            if (PostScale >= 1f) return a;
+            float k = (1f / (PostScale * PostScale) - 1f) / (ShrinkAt * ShrinkAt);
+            return a / Mathf.Sqrt(1f + k * a * a);
+        }
+        // 每一刀之間的變化只放在折返的地方, 切中前後 (TurnCalm) 走同一條線
+        public static float SwingVariation = 0.4f;   // 轉向 (不是來回揮) 時, 每一刀之間的變化照模型學到的幾倍 (0 = 每一刀都走中位數的路)
+        public static float LeanVariation = 0.1f;    // 來回揮的傾斜, 每一刀之間的變化照幾倍
+        public static float TurnCalm = 0.10f;        // 切中前後這麼久 (秒) 之內折返的變化還沒完全加進來
+        public static float TurnScale = 0.35f;       // 來回揮的折返軌跡樣本照幾倍加: 每次折返稍微不同 (0.7 時分散程度和真人一樣, 切的路徑不夠穩)
+        public static float LoopWidth = 12f;         // 來回揮時去和回的路徑至少隔開幾度 (劍尖約 20 公分): 走圓弧, 不原路折返
+        const float TurnMaxGap = 1.2f;
         public static float RouteTurnRate = 900f;   // 收勢 -> 預揮 插值的中間點每秒最多轉幾度
 
         static PoseKey HitKey(NoteSwingData s)
@@ -1288,7 +1356,10 @@ namespace BotPlay
 
                 // 0.5) 先試最小偏移: 原本的揮刀軌跡照走, 只把會碰到炸彈的那幾幀往遠離炸彈的方向轉剛好夠的角度.
                 //      躲得開就用這個; 不然才換成整串期間停在躲避姿勢 (會一直停到下一刀前, 命中幀變成瞬間甩過去, 節奏全亂: Armageddon E+ 0:07)
-                if (Deflect && TryDeflect(track, B, wrist, tF, tL, out var dSeg, out int dI0, out int dI1))
+                int nextHit = LowerBoundFloat(allLocks, tb);
+                bool Near(List<float> hits, int i) => hits.Count > 0 && i >= 0 && i < allLocks.Count && hits.Exists(h => Mathf.Abs(h - allLocks[i]) < 0.002f);
+                bool hard = Near(HardHits, nextHit), gentle = !hard && (Near(SafeHits, nextHit) || Near(SafeHits, nextHit - 1));
+                if (Deflect && !hard && TryDeflect(track, B, wrist, tF, tL, gentle ? SafeClear : SafetyNow, out var dSeg, out int dI0, out int dI1))
                 {
                     track.RemoveRange(dI0, dI1 - dI0 + 1);
                     track.InsertRange(dI0, dSeg);
@@ -1360,6 +1431,10 @@ namespace BotPlay
             return collisions;
         }
 
+        // 重新規劃時 (NoteSwingPlanner.SafeNotes / SafeNotesHard) 的命中時刻. 兩刀很近時躲避姿勢會讓劍停在頭頂, 下一刀從反方向切下去, 所以
+        // 第一次重做: 這幾刀旁邊的炸彈盡量用最小偏移, 不會真的碰到 (SafeClear) 就好; 還是不行才反過來, 一定用躲避姿勢
+        public static readonly List<float> SafeHits = new List<float>(), HardHits = new List<float>();
+        const float SafeClear = -0.01f;             // 相對 BombRadius (0.20); 遊戲實際的碰撞半徑是 0.18
         public static bool Deflect = true;          // debug: false = 一律用躲避姿勢 (舊版)
         public static float MaxDeflect = 70f;       // 最小偏移最多轉幾度, 再多就改用躲避姿勢
         public static float DeflectSmooth = 0.04f;  // 偏移量的時間平滑 (秒)
@@ -1369,7 +1444,7 @@ namespace BotPlay
         /// 最小偏移: 視窗內每一幀 (命中幀除外) 找出需要轉多少才離炸彈夠遠, 轉軸 = 讓劍身最近點遠離炸彈的方向.
         /// 偏移量先往前後各延伸一點再平滑 (平滑會把峰值削低), 靠近命中幀時收回 0. 躲得開 (Clearance &gt;= SafetyNow) 才回傳 true
         /// </summary>
-        static bool TryDeflect(List<PoseKey> track, Bomb[] B, Vector3 wrist, float tF, float tL, out List<PoseKey> seg, out int i0, out int i1)
+        static bool TryDeflect(List<PoseKey> track, Bomb[] B, Vector3 wrist, float tF, float tL, float accept, out List<PoseKey> seg, out int i0, out int i1)
         {
             float S0 = tF - 0.15f, S1 = tL + 0.15f;
             i0 = Mathf.Max(0, LowerBound(track, S0) - 1);
@@ -1390,11 +1465,12 @@ namespace BotPlay
                 for (int it = 0; it * DeflectStep < MaxDeflect; it++)
                 {
                     float worst = 9f; Vector3 wc = Vector3.zero;
+                    var saber = new SaberLine(q);
                     for (int i = lo; i < hi; i++)
                     {
                         if (t < B[i].t - Before || t > B[i].t + After) continue;
                         Vector3 c = B[i].p; c.z = BombHitZ + (B[i].t - t) * BombSpeed;
-                        float d = SaberDist(c, wrist, q) - BombRadius;
+                        float d = saber.Dist(c) - BombRadius;
                         if (d < worst) { worst = d; wc = c; }
                     }
                     if (worst >= need) break;
@@ -1450,7 +1526,7 @@ namespace BotPlay
             for (int k = 0; k < i0; k++) tt.Add(track[k]);
             tt.AddRange(outSeg);
             for (int k = i1 + 1; k < track.Count; k++) tt.Add(track[k]);
-            if (Clearance(tt, B, wrist, tF, tL) < SafetyNow) return false;
+            if (Clearance(tt, B, wrist, tF, tL) < accept) return false;
             seg = outSeg;
             return true;
         }
@@ -1553,7 +1629,7 @@ namespace BotPlay
             {
                 Vector3 c = B[i].p;
                 c.z = BombHitZ + (B[i].t - t) * BombSpeed;
-                float d = SaberDist(c, wrist, Sample(track, t)) - BombRadius;
+                float d = new SaberLine(Sample(track, t)).Dist(c) - BombRadius;
                 if (d < bestD) { bestD = d; bestT = t; }
             }
             float nearestHit = 9f;
@@ -1678,6 +1754,7 @@ namespace BotPlay
         {
             int lo = LowerBoundBomb(B, t0 - After), hi = LowerBoundBomb(B, t1 + Before);
             float best = 9f;
+            var saber = new SaberLine(q);
             for (int i = lo; i < hi; i++)
             {
                 float a = Mathf.Max(t0, B[i].t - Before), e = Mathf.Min(t1, B[i].t + After);
@@ -1685,7 +1762,7 @@ namespace BotPlay
                 {
                     Vector3 c = B[i].p;
                     c.z = BombHitZ + (B[i].t - t) * BombSpeed;
-                    float d = SaberDist(c, wrist, q) - BombRadius;
+                    float d = saber.Dist(c) - BombRadius;
                     if (d < best) best = d;
                 }
             }
@@ -1734,29 +1811,46 @@ namespace BotPlay
         {
             int lo = LowerBoundBomb(B, t0 - After), hi = LowerBoundBomb(B, t1 + Before);
             float best = 9f;
+            var sabers = new List<SaberLine>();   // 同一時刻的炸彈 (整排) 取樣時間都一樣, 劍的位置只算一次
             for (int i = lo; i < hi; i++)
             {
                 float a = Mathf.Max(t0, B[i].t - Before), e = Mathf.Min(t1, B[i].t + After);
+                if (i == lo || B[i].t != B[i - 1].t)
+                {
+                    sabers.Clear();
+                    for (float t = a; t <= e + 1e-5f; t += EvalDt) sabers.Add(new SaberLine(Sample(keys, t)));
+                }
+                int k = 0;
                 for (float t = a; t <= e + 1e-5f; t += EvalDt)
                 {
                     Vector3 c = B[i].p;
                     c.z = BombHitZ + (B[i].t - t) * BombSpeed;   // note.time 時在 BombHitZ, 之前更遠, 之後更近
-                    float d = SaberDist(c, wrist, Sample(keys, t)) - BombRadius;
+                    float d = sabers[k++].Dist(c) - BombRadius;
                     if (d < best) best = d;
                 }
             }
             return best;
         }
 
-        // wrist 是手腕的基準位置; 實際手腕位置隨劍的指向移動 (和 PoseCalculator 用同一個手臂模型)
-        static float SaberDist(Vector3 c, Vector3 wrist, Quaternion q)
+        // 劍朝向 q 時的劍身線段. 手腕位置隨劍的指向移動 (和 PoseCalculator 用同一個手臂模型), 只看指向,
+        // 所以同一個朝向要和很多顆炸彈 / 很多個時間比時只算一次 (炸彈幾千顆的譜, 每顆都重算會占掉九成以上的生成時間)
+        readonly struct SaberLine
         {
-            // 和最終輸出用同一套人體模型: 先限位, 再由指向算手腕位置
-            Vector3 f = HumanModel.LimitForward(s_isLeft, q * Vector3.forward);
-            Vector3 a = HumanModel.WristForDir(s_isLeft, f) + f * SaberStart;
-            Vector3 ab = f * (SaberLen - SaberStart);
-            float s = Mathf.Clamp01(Vector3.Dot(c - a, ab) / ab.sqrMagnitude);
-            return (c - (a + ab * s)).magnitude;
+            readonly Vector3 a, ab; readonly float len2;
+            public SaberLine(Quaternion q)
+            {
+                // 和最終輸出用同一套人體模型: 先限位, 再由指向算手腕位置
+                Vector3 f = HumanModel.LimitForward(s_isLeft, q * Vector3.forward);
+                a = HumanModel.WristForDir(s_isLeft, f) + f * SaberStart;
+                ab = f * (SaberLen - SaberStart);
+                len2 = ab.sqrMagnitude;
+            }
+            /// <summary>劍身離 c 最近多少 (米)</summary>
+            public float Dist(Vector3 c)
+            {
+                float s = Mathf.Clamp01(Vector3.Dot(c - a, ab) / len2);
+                return (c - (a + ab * s)).magnitude;
+            }
         }
 
         // ---------- 軌道工具 ----------

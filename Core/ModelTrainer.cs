@@ -38,10 +38,12 @@ namespace BotPlay.Core
         ///   v5  切擊習慣 style.cuts (切的時候方塊的深度 = 提早多少切, 切面偏離方塊中心多少); 生成的分數改成照軌跡算
         ///   v6  頭部晃動 style.sway (跟著揮刀晃 + 自己的小晃動), 手部細小抖動 style.jitter
         ///   v7  箭頭轉向 style.arrows (轉向時實際揮的方向往少轉的那邊歪多少)
+        ///   v8  揮刀模板: 收勢照 "和下一刀的關係" 分組 (原本照上一刀, 轉向的收勢會學到來回揮的大收勢), 加 8 個方向的細分組 (折返時往哪一側繞弧),
+        ///       轉向時每一刀之間的自然變化 (alphaVar / betaVar), 來回揮的折返軌跡樣本 (turns)
         /// 舊模型 meta.trainer 是 "AutoPlay-trainer/1" (改名前, 對應 v1~v4 都有可能, 看有沒有 style / arm 區塊).
         /// </summary>
-        public const int TrainerRevision = 7;
-        public const string TrainerVersion = "BotPlay-trainer v7";
+        public const int TrainerRevision = 8;
+        public const string TrainerVersion = "BotPlay-trainer v8";
 
         // ---- 和 Python 版一致的常量 ----
         const double MergeGap = 0.06;                                    // 0.06s 內的切塊算同一刀
@@ -50,7 +52,8 @@ namespace BotPlay.Core
         const double TauStart = -0.70, TauStepFine = 0.01; const int TauFine = 111;   // -0.70..0.40, 輸出隔一個取 -> 56
         const double RollTauStart = -0.20, RollTauStep = 0.02; const int RollTau = 21;
 
-        sealed class Row { public int rel, dir; public double gap; public float[] alpha, beta; }
+        // rel / gap: 和上一刀的夾角分組 / 間隔 (預揮用); relNext / gapNext: 和下一刀的 (收勢用). sector: 揮動方向 8 等分 (0=→ 2=↑ 4=← 6=↓, 左手鏡像成右手)
+        sealed class Row { public int rel, relNext, dir, sector; public double gap, gapNext; public float[] alpha, beta; }
 
         public static BotPlayModel Train(TrainOptions o, out string report)
         {
@@ -68,6 +71,7 @@ namespace BotPlay.Core
             // ---------- 第 1 輪: 手部模型 + 揮刀模板 ----------
             var hand = new HandAcc[] { new HandAcc(), new HandAcc() };
             var rows = new List<Row>();
+            var turnRows = new List<TurnRow>();
             var used = new List<string>();
             var style = new StyleAcc(o.gameDir ?? GameDirFrom(o.selection?.replaysDir));
             var motion = new MotionNoiseAcc();
@@ -87,7 +91,7 @@ namespace BotPlay.Core
                 AccumulateHands(fr, rep, hand);
                 try { style.Add(fr, rep); } catch (Exception ex) { P($"   個人習慣統計失敗: {ex.Message}"); }
                 try { motion.Add(fr, rep); } catch (Exception ex) { P($"   晃動統計失敗: {ex.Message}"); }
-                CollectSwings(fr, rep, rows);
+                CollectSwings(fr, rep, rows, turnRows);
                 used.Add(f);
                 npsList.Add(nps);
                 headList.Add(MedianHeadY(fr));
@@ -101,6 +105,7 @@ namespace BotPlay.Core
             model.right = hand[1].Solve();
             int minCount = Math.Max(30, Math.Min(80, rows.Count / 500));
             model.templates = BuildTemplates(rows, minCount);
+            model.templates.turns = BuildTurns(turnRows, P);
             P($"挥刀样本 {rows.Count} 次, 模板 {model.templates.groups.Count} 组 (每组至少 {minCount} 次)");
 
             // ---------- 第 2 輪: 反手扭轉偏移 (要用到剛訓練好的扭轉模型) ----------
@@ -366,14 +371,15 @@ namespace BotPlay.Core
         // =====================================================================
         //  揮刀模板 (tech_templates.py)
         // =====================================================================
-        static void CollectSwings(Frames fr, BsorReplay rep, List<Row> rows)
+        static void CollectSwings(Frames fr, BsorReplay rep, List<Row> rows, List<TurnRow> turns)
         {
             for (int h = 0; h < 2; h++)
             {
-                var cuts = rep.notes.Where(n => n.type == 0 && n.saberType == h).Select(n => (double)n.time).OrderBy(x => x).ToList();
+                var cuts = rep.notes.Where(n => n.type == 0 && n.saberType == h).OrderBy(n => n.time).ToList();
                 if (cuts.Count < 20) continue;
-                var sw = new List<double> { cuts[0] };
-                foreach (var x in cuts.Skip(1)) if (x - sw[sw.Count - 1] > MergeGap) sw.Add(x);
+                var sw = new List<double> { cuts[0].time };
+                var one = new List<BsorNote> { cuts[0] }; var many = new List<bool> { false };   // 每一刀的第一顆; 是不是切了好幾顆
+                foreach (var x in cuts.Skip(1)) if (x.time - sw[sw.Count - 1] > MergeGap) { sw.Add(x.time); one.Add(x); many.Add(false); } else many[many.Count - 1] = true;
                 int m = sw.Count;
                 var fc = new V3[m]; var d = new V3[m]; var nn = new V3[m];
                 for (int i = 0; i < m; i++)
@@ -385,10 +391,12 @@ namespace BotPlay.Core
                     nn[i] = V3.Cross(fc[i], dd);
                 }
                 double sgn = h == 1 ? 1 : -1;
+                for (int i = 0; i + 1 < m; i++)
+                    if (!many[i] && !many[i + 1] && one[i].after >= 1f && one[i + 1].before >= 1f) AddTurn(fr, h, sw[i], sw[i + 1], fc[i], d[i], fc[i + 1], d[i + 1], turns);
                 for (int i = 1; i < m - 1; i++)
                 {
-                    double g = sw[i] - sw[i - 1];
-                    if (g > 3.0) continue;
+                    double g = sw[i] - sw[i - 1], gn = sw[i + 1] - sw[i];
+                    if (g > 3.0 && gn > 3.0) continue;
                     var a = new double[TauFine];
                     var b = new double[TauFine];
                     for (int k = 0; k < TauFine; k++)
@@ -400,40 +408,152 @@ namespace BotPlay.Core
                     Unwrap(a);
                     int i0 = (int)Math.Round(-TauStart / TauStepFine);
                     double shift = 2 * Math.PI * Math.Round(a[i0] / (2 * Math.PI));
-                    var row = new Row { gap = g, alpha = new float[(TauFine + 1) / 2], beta = new float[(TauFine + 1) / 2] };
+                    var row = new Row { gap = g, gapNext = gn, alpha = new float[(TauFine + 1) / 2], beta = new float[(TauFine + 1) / 2] };
                     for (int k = 0, j = 0; k < TauFine; k += 2, j++) { row.alpha[j] = (float)((a[k] - shift) * Rad2Deg); row.beta[j] = (float)b[k]; }
-                    double rel = Math.Acos(Clamp(V3.Dot(d[i], d[i - 1]), -1, 1)) * Rad2Deg;
-                    row.rel = 0; while (row.rel < RelEdges.Length && rel >= RelEdges[row.rel]) row.rel++;
+                    row.rel = RelOf(d[i], d[i - 1]); row.relNext = RelOf(d[i + 1], d[i]);
                     row.dir = d[i].y < -0.5 ? 0 : d[i].y > 0.5 ? 1 : 2;
+                    row.sector = ((int)Math.Round(Math.Atan2(d[i].y, d[i].x * sgn) / (Math.PI / 4)) + 8) % 8;
                     rows.Add(row);
                 }
             }
         }
 
+        // ---------------- 來回揮的折返軌跡樣本 ----------------
+        const int TurnN = 17, TurnMax = 24, TurnMin = 8;
+        sealed class TurnRow { public int sector; public double gap; public double[] x, y; }
+
+        static void AddTurn(Frames fr, int h, double t0, double t1, V3 f0, V3 d0, V3 f1, V3 d1, List<TurnRow> turns)
+        {
+            double g = t1 - t0;
+            if (g < GapBins[0] || g >= 1.2 || RelOf(d1, d0) != 4) return;
+            V3 M(V3 v) => h == 1 ? v : new V3(-v.x, v.y, v.z);   // 左手鏡像成右手
+            V3 fa = M(f0), da = M(d0), fb = M(f1), db = M(d1);
+            V3 n = (V3.Cross(fa, da) - V3.Cross(fb, db)).Normalized(), c = fa + fb;
+            c = (c - n * V3.Dot(c, n)).Normalized(); V3 e = V3.Cross(n, c);   // e: 第一刀揮的方向, n: 側向
+            var x = new double[TurnN]; var y = new double[TurnN];
+            for (int k = 0; k < TurnN; k++)
+            {
+                V3 F = M(Interp(fr, h, t0 + g * k / (TurnN - 1)));
+                x[k] = Math.Atan2(V3.Dot(F, e), V3.Dot(F, c)); y[k] = Math.Asin(Clamp(V3.Dot(F, n), -1, 1)) * Rad2Deg;
+            }
+            Unwrap(x);
+            for (int k = 0; k < TurnN; k++) x[k] *= Rad2Deg;
+            double x0 = x[0], x1 = x[TurnN - 1], y0 = y[0], y1 = y[TurnN - 1];
+            if (Math.Abs(x1 - x0) > 60 || Math.Abs(y1 - y0) > 60) return;
+            for (int k = 0; k < TurnN; k++) { double u = k / (double)(TurnN - 1); x[k] -= x0 + (x1 - x0) * u; y[k] -= y0 + (y1 - y0) * u; }
+            turns.Add(new TurnRow { sector = ((int)Math.Round(Math.Atan2(da.y, da.x) / (Math.PI / 4)) + 8) % 8, gap = g, x = x, y = y });
+        }
+
+        // 用頭尾都是 0 的前三個正弦諧波去配: 只剩平滑的弧, 突然的加減速都拿掉. rough = 配不上的部分 (度)
+        static double[] Arc(double[] v, out double rough)
+        {
+            int n = v.Length - 1; var o = new double[n + 1];
+            for (int h = 1; h <= 3; h++)
+            {
+                double a = 0; for (int k = 1; k < n; k++) a += v[k] * Math.Sin(Math.PI * h * k / n);
+                a *= 2.0 / n; for (int k = 0; k <= n; k++) o[k] += a * Math.Sin(Math.PI * h * k / n);
+            }
+            double e = 0; for (int k = 0; k <= n; k++) e += (v[k] - o[k]) * (v[k] - o[k]);
+            rough = Math.Sqrt(e / (n + 1)); return o;
+        }
+
+        static TurnSet BuildTurns(List<TurnRow> rows, Action<string> log)
+        {
+            var set = new TurnSet { samples = TurnN };
+            for (int s = 0; s < 8; s++)
+                for (int gi = 0; gi + 1 < GapBins.Length && GapBins[gi] < 1.2; gi++)
+                {
+                    var sel = rows.Where(r => r.sector == s && r.gap >= GapBins[gi] && r.gap < GapBins[gi + 1]).ToList();
+                    if (sel.Count < 3 * TurnMin) continue;
+                    double[] Mid(Func<TurnRow, double[]> f) => Enumerable.Range(0, TurnN).Select(k => MedianD(sel.Select(r => f(r)[k]).ToArray())).ToArray();
+                    double[] mx = Mid(r => r.x), my = Mid(r => r.y);
+                    // 只留平滑的弧 (Arc), 而且只用本來就平滑的那一半; 大小取中間的 (太大的多半是追蹤跳變 / 換手勢, 太小的沒有弧). 剩下的等距抽, 每次訓練結果一樣
+                    var res = sel.Select(r => { var ax = Arc(r.x.Select((v, k) => v - mx[k]).ToArray(), out double qx); var ay = Arc(r.y.Select((v, k) => v - my[k]).ToArray(), out double qy); return (x: ax, y: ay, rough: qx + qy); }).ToList();
+                    double Size((double[] x, double[] y, double rough) r) => Math.Sqrt(r.x.Sum(v => v * v) + r.y.Sum(v => v * v));
+                    double Q(Func<(double[] x, double[] y, double rough), double> f, double p) => res.Select(f).OrderBy(v => v).ElementAt((int)(p * (res.Count - 1)));
+                    double rough = Q(r => r.rough, 0.5), lo = Q(Size, 0.15), hi = Q(Size, 0.75);
+                    res = res.Where(r => r.rough <= rough && Size(r) >= lo && Size(r) <= hi).ToList();
+                    if (res.Count < TurnMin) continue;
+                    int n = Math.Min(TurnMax, res.Count);
+                    var pick = Enumerable.Range(0, n).Select(k => res[(int)((k + 0.5) * res.Count / n)]).ToList();
+                    float[] R(double[] v) => v.Select(q => (float)Math.Round(q, 1)).ToArray();
+                    set.groups.Add(new TurnGroup { sector = s, gap0 = (float)GapBins[gi], gap1 = (float)GapBins[gi + 1], along = pick.Select(r => R(r.x)).ToArray(), side = pick.Select(r => R(r.y)).ToArray() });
+                }
+            log?.Invoke($"來回揮的折返軌跡: {rows.Count} 次, 存 {set.groups.Sum(g => g.along.Length)} 筆 ({set.groups.Count} 組)");
+            return set.groups.Count > 0 ? set : null;
+        }
+
+        static int RelOf(V3 a, V3 b)
+        {
+            double ang = Math.Acos(Clamp(V3.Dot(a, b), -1, 1)) * Rad2Deg; int r = 0;
+            while (r < RelEdges.Length && ang >= RelEdges[r]) r++;
+            return r;
+        }
+
+        const int MinFine = 40;   // 8 個方向的細分組至少要這麼多刀; 不夠的生成時退回 下 / 上 / 橫 的粗分組
+
+        /// <summary>
+        /// 一組模板的前半 (τ &lt; 0) 和後半 (τ &gt; 0) 分開統計: 前半用 "和上一刀的關係" 符合這一組的刀, 後半用 "和下一刀的關係" 符合的刀.
+        /// 收勢要收多少、往哪一側繞, 取決於接下來要去哪裡, 不是從哪裡來.
+        /// </summary>
         static TemplateSet BuildTemplates(List<Row> rows, int minCount)
         {
-            var set = new TemplateSet { tauStart = (float)TauStart, tauStep = (float)(TauStepFine * 2), peakAligned = true };
+            var set = new TemplateSet { tauStart = (float)TauStart, tauStep = (float)(TauStepFine * 2), peakAligned = true, postByNext = true, fine = new List<SwingTemplateData>() };
+            int i0 = (int)Math.Round(-TauStart / (TauStepFine * 2));
             for (int rel = 0; rel < 5; rel++)
-                for (int dir = 0; dir < 4; dir++)
+                foreach (var (dir, fine) in Enumerable.Range(0, 4).Select(d => (d, false)).Concat(Enumerable.Range(0, 8).Select(d => (d, true))))
                     for (int gi = 0; gi + 1 < GapBins.Length; gi++)
                     {
                         double g0 = GapBins[gi], g1 = GapBins[gi + 1];
-                        var sel = rows.Where(r => r.rel == rel && r.gap >= g0 && r.gap < g1 && (dir == 3 || r.dir == dir)).ToList();
-                        if (sel.Count < minCount) continue;
-                        int len = sel[0].alpha.Length;
-                        var aligned = AlignPeaks(sel, len);
-                        var t = new SwingTemplateData { rel = rel, dir = dir, gap0 = (float)g0, gap1 = (float)g1, n = sel.Count, alpha = new float[len], beta = new float[len] };
-                        var buf = new float[sel.Count];
-                        for (int k = 0; k < len; k++)
-                        {
-                            for (int j = 0; j < sel.Count; j++) buf[j] = aligned[j].alpha[k];
-                            t.alpha[k] = (float)Math.Round(Median(buf), 1);
-                            for (int j = 0; j < sel.Count; j++) buf[j] = aligned[j].beta[k];
-                            t.beta[k] = (float)Math.Round(Median(buf), 1);
-                        }
-                        set.groups.Add(t);
+                        bool Dir(Row r) => fine ? r.sector == dir : dir == 3 || r.dir == dir;
+                        var pre = rows.Where(r => r.rel == rel && r.gap >= g0 && r.gap < g1 && Dir(r)).ToList();
+                        var post = rows.Where(r => r.relNext == rel && r.gapNext >= g0 && r.gapNext < g1 && Dir(r)).ToList();
+                        int need = fine ? MinFine : minCount;
+                        if (pre.Count < need || post.Count < need) continue;
+                        int len = pre[0].alpha.Length;
+                        var t = new SwingTemplateData { rel = rel, dir = dir, gap0 = (float)g0, gap1 = (float)g1, n = Math.Min(pre.Count, post.Count),
+                                                        alpha = new float[len], beta = new float[len] };
+                        if (rel < 4) { t.alphaVar = new float[len]; t.betaVar = new float[len]; }   // 來回揮的變化用折返軌跡樣本
+                        // 太早 / 太晚的部分已經是上一刀之前 / 下一刀之後的動作, 變化量不看
+                        int span = Math.Max(4, (int)Math.Round(0.95 * Math.Max(g0, 0.25 * (g0 + g1)) / (TauStepFine * 2)));
+                        Half(AlignPeaks(pre, len), t, 0, i0, Math.Max(0, i0 - span), i0);
+                        Half(AlignPeaks(post, len), t, i0 + 1, len - 1, i0, Math.Min(len - 1, i0 + span));
+                        (fine ? set.fine : set.groups).Add(t);
                     }
             return set;
+        }
+
+        // 第 k0..k1 格的中位數曲線, 和這些刀之間主要的變化方式 (第一主成分 x 標準差, 只看 v0..v1 格): 一刀的曲線 ≈ 中位數 + z * var, z ~ N(0, 1)
+        static void Half(List<Row> rows, SwingTemplateData t, int k0, int k1, int v0, int v1)
+        {
+            var buf = new float[rows.Count];
+            foreach (bool side in new[] { false, true })
+            {
+                float[] C(Row r) => side ? r.beta : r.alpha;
+                float[] mid = side ? t.beta : t.alpha, vr = side ? t.betaVar : t.alphaVar;
+                for (int k = k0; k <= k1; k++)
+                {
+                    for (int j = 0; j < rows.Count; j++) buf[j] = C(rows[j])[k];
+                    mid[k] = (float)Math.Round(Median(buf), 1);
+                }
+                if (vr == null) continue;
+                int w = v1 - v0 + 1;
+                var x = rows.Select(r => { var d = new double[w]; for (int k = 0; k < w; k++) d[k] = Clamp(C(r)[v0 + k] - mid[v0 + k], -40, 40); return d; }).ToList();
+                // 離群的刀 (追蹤跳變 / 繞圈) 不算: 只用偏離量在 90% 以內的
+                var norm = x.Select(d => d.Sum(q => q * q)).ToArray(); double cut = norm.OrderBy(q => q).ElementAt((int)(0.9 * (norm.Length - 1)));
+                x = x.Where((d, j) => norm[j] <= cut).ToList();
+                var u = new double[w]; for (int k = 0; k < w; k++) u[k] = 1;
+                double lam = 0;
+                for (int it = 0; it < 60; it++)
+                {
+                    var nu = new double[w];
+                    foreach (var d in x) { double s = 0; for (int k = 0; k < w; k++) s += d[k] * u[k]; for (int k = 0; k < w; k++) nu[k] += s * d[k]; }
+                    double l = Math.Sqrt(nu.Sum(q => q * q)); if (l < 1e-9) break;
+                    lam = l / x.Count; for (int k = 0; k < w; k++) u[k] = nu[k] / l;
+                }
+                double sd = Math.Sqrt(Math.Max(0, lam)), sum = u.Sum();
+                for (int k = 0; k < w; k++) { int q = v0 + k; if (q >= k0 && q <= k1) vr[q] = (float)Math.Round(u[k] * sd * (sum < 0 ? -1 : 1), 2); }
+            }
         }
 
         /// <summary>
@@ -471,7 +591,7 @@ namespace BotPlay.Core
                         src = k <= Tpost ? i0 + (k - i0) * (ipost[j] - i0) / (Tpost - i0) : ipost[j] + (k - Tpost) * (len - 1 - ipost[j]) / (len - 1 - Tpost);
                     na[k] = (float)Lerp(r.alpha, src); nb[k] = (float)Lerp(r.beta, src);
                 }
-                res.Add(new Row { rel = r.rel, dir = r.dir, gap = r.gap, alpha = na, beta = nb });
+                res.Add(new Row { rel = r.rel, relNext = r.relNext, dir = r.dir, sector = r.sector, gap = r.gap, gapNext = r.gapNext, alpha = na, beta = nb });
             }
             return res;
         }

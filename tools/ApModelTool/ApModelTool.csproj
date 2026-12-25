@@ -27,6 +27,7 @@
     <Compile Include="..\..\ArmTemplates.cs" Link="Generator\ArmTemplates.cs" />
     <Compile Include="..\..\BotPlayMath.cs" Link="Generator\BotPlayMath.cs" />
     <Compile Include="..\..\CutScorer.cs" Link="Generator\CutScorer.cs" />
+    <Compile Include="..\..\CutRefiner.cs" Link="Generator\CutRefiner.cs" />
   </ItemGroup>
 
   <ItemGroup>

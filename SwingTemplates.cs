@@ -20,13 +20,15 @@ namespace BotPlay
             public readonly int dir;
             public readonly float gap0, gap1;
             public readonly int count;
-            public readonly float[] alpha, beta;
+            public readonly float[] alpha, beta, alphaVar, betaVar;
             public float Center => 0.5f * (gap0 + gap1);
 
-            public Template(int rel, int dir, float gap0, float gap1, int count, float[] alpha, float[] beta)
+            public Template(SwingTemplateData g)
             {
-                this.rel = rel; this.dir = dir; this.gap0 = gap0; this.gap1 = gap1; this.count = count;
-                this.alpha = alpha; this.beta = beta;
+                rel = g.rel; dir = g.dir; gap0 = g.gap0; gap1 = g.gap1; count = g.n;
+                alpha = g.alpha; beta = g.beta;
+                bool v = g.alphaVar != null && g.betaVar != null && g.alphaVar.Length == alpha.Length && g.betaVar.Length == beta.Length;
+                alphaVar = v ? g.alphaVar : null; betaVar = v ? g.betaVar : null;
             }
         }
 
@@ -50,12 +52,73 @@ namespace BotPlay
         public static float PaceIntrinsic = 0.011f;
         public static bool PaceByNjs = true;
 
-        static Dictionary<int, List<Template>> _byKey;
+        /// <summary>模型的收勢是照下一刀分組的 (訓練器 v8). 舊模型照上一刀分組, 轉向時收勢偏大, 要縮小 (見 NoteSwingPlanner.PostScale)</summary>
+        public static bool PostByNext => ModelManager.Require().templates.postByNext;
+
+        /// <summary>
+        /// 揮刀放慢: 兩刀間隔夠長時, 模板的時間拉長成 1 / SlowSwing 倍 (同樣的揮幅花更多時間, 劍速變慢, 收勢也停得更緩), 間隔短的沒有餘裕, 照原樣.
+        /// 作者的決定 (2026-12-25): 切中的瞬間不用那麼快, 那種揮完急停只有打 speed 譜的人做得到. 1 = 照模型學到的速度
+        /// </summary>
+        public static float SlowSwing = 0.75f;
+        const float SlowFrom = 0.20f, SlowFull = 0.40f;   // 間隔 (秒) 在這之間逐漸放慢
+        static float TimeScale(float gap) => Pace * Mathf.Lerp(1f, SlowSwing, BotPlayMath.SmoothStep((gap - SlowFrom) / (SlowFull - SlowFrom)));
+
+        /// <summary>時間乘上這個就抵消放慢, 照模型原本的速度揮 (保守切法用)</summary>
+        public static float FullSpeed(float gap) => Pace / TimeScale(gap);
+
+        // ================= 來回揮的折返軌跡樣本 (真人每次繞的小圈) =================
+        static Dictionary<int, List<TurnGroup>> _turns;   // 方向 (sector) -> 按間隔排好的組
+
+        /// <summary>方向 dirKey、間隔 gap 的折返樣本; 沒有 (舊模型 / 樣本不夠) 回傳 null</summary>
+        public static TurnGroup Turn(int dirKey, float gap)
+        {
+            Candidates(RelBack, dirKey);   // 確保已按當前模型建表
+            int s = dirKey >> 2;
+            // 這個方向沒有就用隔壁的 (斜的 -> 上 / 下)
+            foreach (int q in new[] { s, (s + 1) % 8, (s + 7) % 8 })
+            {
+                if (!_turns.TryGetValue(q, out var list)) continue;
+                TurnGroup best = null; float bd = float.MaxValue;
+                foreach (var g in list) { float d = gap < g.gap0 ? g.gap0 - gap : gap > g.gap1 ? gap - g.gap1 : 0f; if (d < bd) { bd = d; best = g; } }
+                if (best != null) return best;
+            }
+            return null;
+        }
+
+        /// <summary>兩刀之間的折返: normal = 上一刀揮動平面的側向 (和下一刀的取平均); loop = 固定的弧 (度, 去 +loop 回 -loop); group / pick / scale = 抽到的樣本和倍率, 切中前後 calm (占間隔的比例) 內淡出</summary>
+        public struct TurnPick { public bool on; public Vector3 normal; public float loop; public TurnGroup group; public int pick; public float scale, calm; }
+
+        /// <summary>第 pick 筆樣本在 u (0 = 上一刀, 1 = 下一刀) 的偏移 (度): along = 沿上一刀的方向, side = 側向 (右手為準)</summary>
+        public static void EvalTurn(TurnGroup g, int pick, float u, out float along, out float side)
+        {
+            along = Smooth(g.along[pick], u); side = Smooth(g.side[pick], u);
+        }
+
+        static float Smooth(float[] v, float u)   // Catmull-Rom: 樣本點之間沒有折角
+        {
+            float x = Mathf.Clamp01(u) * (v.Length - 1); int i = Mathf.Min((int)x, v.Length - 2); float t = x - i;
+            float a = v[Mathf.Max(0, i - 1)], b = v[i], c = v[i + 1], d = v[Mathf.Min(v.Length - 1, i + 2)];
+            return b + 0.5f * t * (c - a + t * (2f * a - 5f * b + 4f * c - d + t * (3f * (b - c) + d - a)));
+        }
+
+        static Dictionary<int, List<Template>> _byKey, _fine, _lists;   // _fine: rel * 8 + 8 個方向的哪一個
         static BotPlayModel _builtFor;
         static float TauStart, TauStep;
         static int TauCount;
 
-        static List<Template> Candidates(int rel, int dir)
+        // dirKey (見 DirKey) 的模板, 按間隔排好: 有 8 個方向的細分組就用細分組, 那個間隔沒有的用 下 / 上 / 橫
+        static List<Template> Candidates(int rel, int dirKey)
+        {
+            var coarse = Coarse(rel, dirKey & 3);
+            int lk = rel * 64 + dirKey;
+            if (_lists.TryGetValue(lk, out var res)) return res;
+            res = coarse;
+            if (coarse != null && _fine.TryGetValue(coarse[0].rel * 8 + (dirKey >> 2), out var fine))
+                res = coarse.ConvertAll(t => fine.Find(f => f.gap0 == t.gap0) ?? t);
+            return _lists[lk] = res;
+        }
+
+        static List<Template> Coarse(int rel, int dir)
         {
             var model = ModelManager.Require();
             if (_byKey == null || !ReferenceEquals(_builtFor, model))
@@ -64,16 +127,31 @@ namespace BotPlay
                 TauStart = model.templates.tauStart;
                 TauStep = model.templates.tauStep;
                 TauCount = 0;
-                _byKey = new Dictionary<int, List<Template>>();
+                _byKey = new Dictionary<int, List<Template>>(); _fine = new Dictionary<int, List<Template>>(); _lists = new Dictionary<int, List<Template>>();
                 foreach (var g in model.templates.groups)
                 {
-                    var t = new Template(g.rel, g.dir, g.gap0, g.gap1, g.n, g.alpha, g.beta);
+                    var t = new Template(g);
                     TauCount = Mathf.Max(TauCount, g.alpha.Length);
                     int k = Key(t.rel, t.dir);
                     if (!_byKey.TryGetValue(k, out var list)) _byKey[k] = list = new List<Template>();
                     list.Add(t);
                 }
                 foreach (var list in _byKey.Values) list.Sort((a, b) => a.Center.CompareTo(b.Center));
+                if (model.templates.fine != null)
+                    foreach (var g in model.templates.fine)
+                    {
+                        int k = g.rel * 8 + g.dir;
+                        if (!_fine.TryGetValue(k, out var list)) _fine[k] = list = new List<Template>();
+                        list.Add(new Template(g));
+                    }
+                _turns = new Dictionary<int, List<TurnGroup>>();
+                if (model.templates.turns?.groups != null)
+                    foreach (var g in model.templates.turns.groups)
+                    {
+                        if (g.along == null || g.side == null || g.along.Length == 0 || g.along.Length != g.side.Length || g.along[0].Length < 3) continue;
+                        if (!_turns.TryGetValue(g.sector, out var l)) _turns[g.sector] = l = new List<TurnGroup>();
+                        l.Add(g);
+                    }
             }
             // 優先: 同夾角同方向 -> 同夾角任意方向 -> 相鄰夾角 (先往大的找, 0°/45° 資料少)
             for (int d = 0; d <= 4; d++)
@@ -105,10 +183,20 @@ namespace BotPlay
             return DirSide;
         }
 
-        /// <summary>τ 時刻的 (alpha, beta), 單位: 度. beta 以右手為準</summary>
-        public static void Eval(int rel, int dir, float gap, float tau, out float alpha, out float beta)
+        /// <summary>查模板用的方向代碼: DirClass + 4 x 8 個方向的哪一個 (0=→ 2=↑ 4=← 6=↓, 左手鏡像成右手)</summary>
+        public static int DirKey(Vector3 cutDir2D, bool isLeft)
         {
-            tau *= Pace;
+            float az = Mathf.Atan2(cutDir2D.y, isLeft ? -cutDir2D.x : cutDir2D.x) * Mathf.Rad2Deg;
+            return DirClass(cutDir2D) + 4 * ((Mathf.RoundToInt(az / 45f) + 8) % 8);
+        }
+
+        /// <summary>
+        /// τ 時刻的 (alpha, beta), 單位: 度. beta 以右手為準.
+        /// za / zb: 這一刀和一般的刀差幾個標準差 (揮幅 / 側向弧度), 0 = 中位數的那條曲線. 切中前後 0.03 秒內沒有差別, 0.11 秒以外才完全加上
+        /// </summary>
+        public static void Eval(int rel, int dir, float gap, float tau, out float alpha, out float beta, float za = 0f, float zb = 0f)
+        {
+            tau *= TimeScale(gap);
             var list = Candidates(rel, dir);
             alpha = 0f; beta = 0f;
             if (list == null) return;
@@ -129,8 +217,15 @@ namespace BotPlay
                 }
             }
             float ta = Valid(a, tau), tb = Valid(b, tau);
-            alpha = Compress(Mathf.Lerp(Sample(a.alpha, ta), Sample(b.alpha, tb), w));
+            alpha = Mathf.Lerp(Sample(a.alpha, ta), Sample(b.alpha, tb), w);
             beta = Mathf.Lerp(Sample(a.beta, ta), Sample(b.beta, tb), w);
+            if (a.alphaVar != null && b.alphaVar != null)
+            {
+                float far = BotPlayMath.SmoothStep((Mathf.Abs(tau) - 0.03f) / 0.08f); za *= far; zb *= far;
+                if (za != 0f) alpha += za * Mathf.Lerp(Sample(a.alphaVar, ta), Sample(b.alphaVar, tb), w);
+                if (zb != 0f) beta += zb * Mathf.Lerp(Sample(a.betaVar, ta), Sample(b.betaVar, tb), w);
+            }
+            alpha = Compress(alpha);
         }
 
         /// <summary>
@@ -169,21 +264,6 @@ namespace BotPlay
                 if (al < best) { best = al; bestT = -tau; }
             }
             return bestT;
-        }
-
-        /// <summary>預揮 (sign=-1, τ&lt;0) / 收勢 (sign=+1, τ&gt;0) 在 |τ| ≤ maxTau 內的最大幅度 (度, 正數)</summary>
-        public static float Extreme(int rel, int dir, float gap, int sign, float maxTau)
-        {
-            Candidates(rel, dir);
-            float best = 0f;
-            for (int i = 0; i < TauCount; i++)
-            {
-                float tau = TauStart + i * TauStep;
-                if (tau * sign <= 0f || Mathf.Abs(tau) > maxTau) continue;
-                Eval(rel, dir, gap, tau / Pace, out float al, out _);
-                best = Mathf.Max(best, al * sign);
-            }
-            return best;
         }
 
         static float Sample(float[] v, float tau)

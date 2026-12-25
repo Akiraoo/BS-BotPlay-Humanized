@@ -32,29 +32,26 @@ namespace BotPlay.Tools
             string cos = opt(a, "--cut-offset", null); if (cos != null) NoteSwingPlanner.CutOffsetScale = float.Parse(cos, System.Globalization.CultureInfo.InvariantCulture);   // 切點偏離中心的習慣保留比例 (0 = 正中心)
             if (Array.IndexOf(a, "--no-deflect") >= 0) BombAvoider.Deflect = false;   // debug: 炸彈一律用躲避姿勢 (舊版)
             string fps = opt(a, "--fps", null); if (fps != null) MotionGenerator.Fps = float.Parse(fps, System.Globalization.CultureInfo.InvariantCulture);   // debug: 輸出幀率 (預設 144)
-            string fmg = opt(a, "--floor-gap", null); if (fmg != null) NoteSwingPlanner.FloorMaxGap = float.Parse(fmg, System.Globalization.CultureInfo.InvariantCulture);
-            string ph = opt(a, "--pin-hold", null); if (ph != null) { var v = ph.Split(','); PoseCalculator.PinHoldBefore = float.Parse(v[0], System.Globalization.CultureInfo.InvariantCulture); PoseCalculator.PinHoldAfter = float.Parse(v[1], System.Globalization.CultureInfo.InvariantCulture); }   // debug: 0,0 = 舊版
             string nz = opt(a, "--note-z0", null); if (nz != null) NoteSwingPlanner.NoteZ0 = float.Parse(nz, System.Globalization.CultureInfo.InvariantCulture);   // debug: 0.72 = 舊版
             string ny = opt(a, "--note-y", null); if (ny != null) BotPlayMath.NoteYAdjust = float.Parse(ny, System.Globalization.CultureInfo.InvariantCulture);   // debug: 0 = 舊版
-            if (a.Contains("--no-contact-lead")) PoseCalculator.ContactLead = false;
-            if (a.Contains("--contact-lead")) PoseCalculator.ContactLead = true;   // debug
             { var cl = opt(a, "--aim-contact-k", null); if (cl != null) PoseCalculator.AimContactK = float.Parse(cl, System.Globalization.CultureInfo.InvariantCulture); }   // debug: 瞄準碰撞時刻的提前量常數   // debug: 對準方塊中心通過的時刻 (舊版)
-            if (a.Contains("--old-scorer")) CutScorer.GameStylePlane = false;   // debug: 本機計分用命中瞬間的切面 (舊版)
+            { var pk = opt(a, "--pin-slack", null); if (pk != null) PoseCalculator.PinSlack = float.Parse(pk, System.Globalization.CultureInfo.InvariantCulture); }   // debug: 命中對準時沿揮刀方向不拉的範圍 (0 = 全拉)
+            { var ss = opt(a, "--slow-swing", null); if (ss != null) SwingTemplates.SlowSwing = float.Parse(ss, System.Globalization.CultureInfo.InvariantCulture); }   // debug: 間隔夠長時揮刀放慢成幾倍速 (1 = 不放慢)
+            { var bl = opt(a, "--back-lean", null); if (bl != null) NoteSwingPlanner.BackLeanScale = float.Parse(bl, System.Globalization.CultureInfo.InvariantCulture); }   // debug: 來回揮的習慣傾斜 (0 = 照箭頭正方向)
+            { var lv = opt(a, "--lean-var", null); if (lv != null) NoteSwingPlanner.LeanVariation = float.Parse(lv, System.Globalization.CultureInfo.InvariantCulture); }   // debug
+            { var lw = opt(a, "--loop-width", null); if (lw != null) NoteSwingPlanner.LoopWidth = float.Parse(lw, System.Globalization.CultureInfo.InvariantCulture); }   // debug: 來回揮時去和回至少隔開幾度 (0 = 不管)
+            { var ts = opt(a, "--turn-scale", null); if (ts != null) NoteSwingPlanner.TurnScale = float.Parse(ts, System.Globalization.CultureInfo.InvariantCulture); }   // debug: 折返軌跡樣本照幾倍加 (0 = 不加)
+            { var sv = opt(a, "--swing-var", null); if (sv != null) NoteSwingPlanner.SwingVariation = float.Parse(sv, System.Globalization.CultureInfo.InvariantCulture); }   // debug: 每一刀之間的變化 (0 = 沒有)
             { var ps = opt(a, "--post-scale", null); if (ps != null) NoteSwingPlanner.PostScale = float.Parse(ps, System.Globalization.CultureInfo.InvariantCulture); }   // debug: 收勢幅度縮放
             if (a.Contains("--no-arrow-flow")) NoteSwingPlanner.ArrowFlow = false;   // debug: 箭頭照正方向揮 (舊版)
             { var af = opt(a, "--arrow-flow-scale", null); if (af != null) NoteSwingPlanner.ArrowFlowScale = float.Parse(af, System.Globalization.CultureInfo.InvariantCulture); }
             if (a.Contains("--no-sway")) MotionGenerator.UseSway = false;       // debug: 不用模型學到的頭部晃動 (用內建的小晃動)
-            if (a.Contains("--no-jitter")) MotionGenerator.UseJitter = false;   // debug: 不加手部細小抖動
+            if (a.Contains("--jitter")) MotionGenerator.UseJitter = true;   // debug: 加模型學到的手部細小抖動 (預設不加)
+            { var cp = opt(a, "--cut-spread", null); if (cp != null) NoteSwingPlanner.CutSpread = float.Parse(cp, System.Globalization.CultureInfo.InvariantCulture); }   // debug: 每一刀的時機 / 歪多少分散到幾倍 (1 = 照真人)
             { var jh = opt(a, "--jitter-hit", null); if (jh != null) { var p = jh.Split(','); MotionGenerator.JitterHitClear = float.Parse(p[0], System.Globalization.CultureInfo.InvariantCulture); MotionGenerator.JitterHitFade = float.Parse(p[1], System.Globalization.CultureInfo.InvariantCulture); } }   // debug: 命中前後不抖的範圍 (秒)
             { var jg = opt(a, "--jitter-gain", null); if (jg != null) MotionGenerator.JitterRotGain = float.Parse(jg, System.Globalization.CultureInfo.InvariantCulture); }   // debug: 轉動抖動校正倍率
-            if (a.Contains("--no-plane-hold")) PoseCalculator.PlaneHold = false;
-            if (a.Contains("--plane-hold")) PoseCalculator.PlaneHold = true;   // debug
-            if (a.Contains("--no-plane-pin")) PoseCalculator.PlanePin = false;   // debug: 命中前後不壓進規劃的揮刀平面   // debug: 命中前後不壓平刀路 (舊版)
-            if (a.Contains("--no-amp-floor")) NoteSwingPlanner.AmpFloor = false;
-            if (a.Contains("--bomb-no-amp")) NoteSwingPlanner.BombNoAmp = true;   // debug: 舊版
             if (a.Contains("--no-game-bomb")) GameRules.BombCheck = false;   // debug: 不做遊戲判定的炸彈檢查
             if (a.Contains("--no-bomb-walls")) GameRules.BombWalls = false;   // debug: 整排炸彈不當成牆
-            { var ss = opt(a, "--stack-sweep", null); if (ss != null) NoteSwingPlanner.StackSweepRate = float.Parse(ss, System.Globalization.CultureInfo.InvariantCulture); }   // debug
             if (a.Contains("--no-game-notes")) GameRules.NoteCheck = false;   // debug: 不做遊戲判定的方塊檢查 / 重新生成
             { var rp = opt(a, "--repair-passes", null); if (rp != null) MotionGenerator.RepairPasses = int.Parse(rp); }   // debug
             { var gb = opt(a, "--game-bomb-target", null); if (gb != null) GameRules.BombTarget = float.Parse(gb, System.Globalization.CultureInfo.InvariantCulture); }   // debug
@@ -95,6 +92,11 @@ namespace BotPlay.Tools
             string rsm = opt(a, "--roll-smooth", null); if (rsm != null) PoseCalculator.RollOffsetSmoothSigma = float.Parse(rsm, System.Globalization.CultureInfo.InvariantCulture);   // debug: 反手扭轉偏移的平滑 (秒)
             string armSmooth = opt(a, "--arm-smooth", null);   // debug: 手臂跟隨指向的平滑 (秒)
             if (armSmooth != null) PoseCalculator.ArmSmoothSigma = float.Parse(armSmooth, System.Globalization.CultureInfo.InvariantCulture);
+
+            if (a.Contains("--no-center")) CutRefiner.Center = false;   // debug: 不把切面拉到方塊中心
+            if (a.Contains("--no-extend")) CutRefiner.Swings = false;   // debug: 前後揮不夠時不拉遠折返點
+            { var cg = opt(a, "--chain-gap", null); if (cg != null) NoteSwingPlanner.ChainGap = float.Parse(cg, System.Globalization.CultureInfo.InvariantCulture); }   // debug: 同方向兩刀併成一刀的最長間隔 (秒)
+            { var sr = opt(a, "--sweep", null); if (sr != null) NoteSwingPlanner.SweepRate = float.Parse(sr, System.Globalization.CultureInfo.InvariantCulture); }   // debug: 一刀好幾塊的掃劍速度 (度/秒)
 
             LoadModel(modelPath);
             if (Array.IndexOf(a, "--no-arm") >= 0) ModelManager.Current.arm = null;   // debug: 不用手臂模板
@@ -165,6 +167,8 @@ namespace BotPlay.Tools
             Console.WriteLine($"{map.songName} [{difficulty}] v{map.formatVersion}  BPM {map.bpm}  NJS {map.njs}  offset {map.offset}  RT {rt * 1000f:F0} ms  JD {jd:F2}");
             Console.WriteLine($"方塊 {allNotes.Count}  炸彈 {bombs.Count}  牆 {map.obstacles.Count}  幀 {motion.count}  模型 {ModelManager.CurrentId}  身高 {BotPlayMath.PlayerHeight:F2}  ({sw.ElapsedMilliseconds} ms)");
             Console.WriteLine($"分數 {score} / {maxScore} ({100.0 * score / Math.Max(1, maxScore):F2}%)");
+            int simMiss = motion.sim?.Count(s => s.res == GameRules.CutResult.Miss) ?? 0, simBad = motion.sim?.Count(s => s.res == GameRules.CutResult.Bad) ?? 0;
+            if (simMiss + simBad > 0) Console.WriteLine($"預測失誤: 漏 {simMiss}  切錯 {simBad} (照遊戲判定模擬; 上面的分數沒有扣, 伺服器會扣)");
             Console.WriteLine($"最密 1 秒 {peak:F0} 顆" + (noFail ? $"  -> 開 No Fail{(nfOpt == "auto" ? $" (自動: 超過 {nfAt:F0} 顆)" : "")}, 分數 x0.5 = {modScore}" : ""));
             Console.WriteLine($"已寫入 {outPath}");
             return 0;

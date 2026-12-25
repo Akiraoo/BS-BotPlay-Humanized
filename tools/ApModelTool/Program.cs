@@ -128,7 +128,7 @@ namespace BotPlay.Tools
             else { json = File.ReadAllText(a[1]); trust = ModelTrust.Unpacked; }
             var m = JsonConvert.DeserializeObject<BotPlayModel>(json);
             foreach (var l in ModelInfoText.Lines(m)) Console.WriteLine(l);
-            Console.WriteLine($"模板 {m.templates.groups.Count} 组");
+            Console.WriteLine($"模板 {m.templates.groups.Count} 组" + (m.templates.fine != null ? $" + 8 方向 {m.templates.fine.Count} 组" : "") + (m.templates.turns != null ? $", 折返轨迹 {System.Linq.Enumerable.Sum(m.templates.turns.groups, g => g.along.Length)} 条" : ""));
             Console.WriteLine($"签名状态: {trust}   指纹: {ApModelFile.Fingerprint(json)}");
             Console.WriteLine($"检查: {m.Validate() ?? "OK"}");
             return 0;

@@ -45,7 +45,7 @@ namespace BotPlay.Core
             public void Add(Frames fr, BsorReplay rep)
             {
                 AddDots(fr, rep);
-                AddArrows(rep);
+                AddArrows(fr, rep);
                 if (string.IsNullOrEmpty(gameDir) || string.IsNullOrEmpty(rep.hash)) return;
                 var map = MapReader.Load(gameDir, rep.hash, rep.difficulty, string.IsNullOrEmpty(rep.mode) ? "Standard" : rep.mode);
                 if (map == null) return;
@@ -60,8 +60,9 @@ namespace BotPlay.Core
             // ---------------- 有箭頭的方塊: 轉向時往少轉的方向歪多少 ----------------
             static readonly float[] FlowTurns = { 45f, 90f, 135f };
             static readonly float[] FlowGaps = { 0.08f, 0.2f, 0.3f, 0.45f, 0.8f };
-            const int MinFlowGroup = 40;
+            const int MinFlowGroup = 40, MinBackLane = 30;
             readonly List<double>[] flowDev = Enumerable.Range(0, 3 * 4).Select(_ => new List<double>()).ToArray();
+            readonly List<double>[] backDev = Enumerable.Range(0, 2 * 8 * 4).Select(_ => new List<double>()).ToArray();   // 來回揮: [手][箭頭][欄]
             int flowCount;
 
             static double ArrowAngle(int cd)
@@ -70,7 +71,17 @@ namespace BotPlay.Core
             }
             static double Wrap(double a) { a = (a + 180) % 360; if (a < 0) a += 360; return a - 180; }
 
-            void AddArrows(BsorReplay rep)
+            // 劍的指向在 t 往哪個方向掃 (度, 從玩家看, 逆時針為正). 換成生成器規劃用的平面方向: 投影到垂直指向的平面後要和實際的一樣.
+            // 不用回放記的 dirDev: 那是劍尖的速度, 混了手的平移
+            static double SweepAngle(Frames fr, int h, double t)
+            {
+                V3 f = Interp(fr, h, t), d = Interp(fr, h, t + 0.008) - Interp(fr, h, t - 0.008);
+                d = d - f * V3.Dot(d, f);
+                if (d.Length < 1e-6 || f.z < 0.2) return double.NaN;
+                return Math.Atan2(d.y - f.y * d.z / f.z, d.x - f.x * d.z / f.z) * Rad2Deg;
+            }
+
+            void AddArrows(Frames fr, BsorReplay rep)
             {
                 if (rep.leftHanded || rep.HasSpeedModifier("FS", "SF", "SS")) return;
                 for (int h = 0; h < 2; h++)
@@ -81,9 +92,10 @@ namespace BotPlay.Core
                         double a0 = ArrowAngle(seq[j - 1].CutDirection), a1 = ArrowAngle(seq[j].CutDirection);
                         if (double.IsNaN(a0) || double.IsNaN(a1)) continue;
                         double g = seq[j].time - seq[j - 1].time;
+                        double turn = Wrap(a1 - (a0 + 180));
+                        if (Math.Abs(turn) < 1 && g > 0.1 && g < 1.5) backDev[(h * 8 + seq[j].CutDirection) * 4 + Math.Max(0, Math.Min(3, seq[j].id / 1000 % 10))].Add(Wrap(SweepAngle(fr, h, seq[j].time) - a1));
                         int gi = -1; for (int k = 0; k + 1 < FlowGaps.Length; k++) if (g >= FlowGaps[k] && g < FlowGaps[k + 1]) gi = k;
                         if (gi < 0) continue;
-                        double turn = Wrap(a1 - (a0 + 180));
                         int ti = Array.IndexOf(FlowTurns, (float)Math.Round(Math.Abs(turn)));
                         if (ti < 0) continue;
                         flowDev[ti * 4 + gi].Add(-Math.Sign(turn) * seq[j].dirDev);
@@ -386,7 +398,21 @@ namespace BotPlay.Core
                     {
                         count = flowCount, turns = (float[])FlowTurns.Clone(), gapEdges = (float[])FlowGaps.Clone(), q = (float[])CutQ.Clone(),
                         dev = flowDev.Select(l => l.Count >= MinFlowGroup ? Quantiles(l) : null).ToArray(),
+                        back = new float[16][], backSd = new float[16],
                     };
+                    for (int k = 0; k < 16; k++)
+                    {
+                        for (int ln = 0; ln < 4; ln++) backDev[k * 4 + ln].RemoveAll(x => double.IsNaN(x) || Math.Abs(x) > 60);
+                        var all = Enumerable.Range(0, 4).SelectMany(ln => backDev[k * 4 + ln]).ToList();
+                        if (all.Count < MinBackLane) continue;
+                        double mid0 = Pct(all, 0.5);
+                        // 那一欄的刀不夠多時往整個方向的中位數靠
+                        st.arrows.back[k] = Enumerable.Range(0, 4).Select(ln => { var l = backDev[k * 4 + ln]; double w = Math.Min(1.0, l.Count / (3.0 * MinBackLane)); return (float)Math.Round(l.Count == 0 ? mid0 : mid0 + w * (Pct(l, 0.5) - mid0), 1); }).ToArray();
+                        var res = Enumerable.Range(0, 4).SelectMany(ln => backDev[k * 4 + ln].Select(x => x - st.arrows.back[k][ln])).ToList();
+                        st.arrows.backSd[k] = (float)Math.Round(0.5 * (Pct(res, 0.84) - Pct(res, 0.16)), 1);
+                    }
+                    log?.Invoke($"來回揮的習慣傾斜 (逆時針為正, 度): 左 ↑ {B(0)} ↓ {B(1)}, 右 ↑ {B(8)} ↓ {B(9)}");
+                    string B(int k) => st.arrows.back[k] == null ? "-" : string.Join("/", st.arrows.back[k].Select(x => Math.Round(x) > 0 ? "+" + Math.Round(x) : (Math.Round(x) + 0.0).ToString())) + $" ±{st.arrows.backSd[k]:0}";
                     int mid = Array.IndexOf(CutQ, 0.5f);
                     string G(int ti) => string.Join("/", Enumerable.Range(0, 4).Select(gi => st.arrows.dev[ti * 4 + gi] == null ? "-" : st.arrows.dev[ti * 4 + gi][mid].ToString("0")));
                     log?.Invoke($"箭頭轉向: {flowCount} 刀, 往少轉的方向歪 (中位, 間隔 <0.2/0.2~0.3/0.3~0.45/0.45~0.8 s) 轉 45° {G(0)}, 90° {G(1)}, 135° {G(2)}°");

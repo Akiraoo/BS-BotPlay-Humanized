@@ -9,7 +9,9 @@ namespace BotPlay
     ///  劍: 下端 = 回放記錄的手柄位置, 上端 = 下端 + 指向 * 1.0 m.
     ///  每幀 NoteCutter: ThreePointsToBox(上端, 下端, 上一幀劍身中點) 得到一片零厚度的長方形, 和碰撞體做 OverlapBox.
     ///  炸彈: 半徑 0.18 的球, 半跳 (note.time) 之後就不能被碰到.
-    ///  方塊在半跳時: 深度 0.90, 高度 [0.85, 1.4, 1.9] + clamp((身高 - 1.8) / 2, -0.2, 0.6), 之前沿拋物線從 [0.25, 0.85, 1.45] 跳上來.
+    ///  方塊在半跳時: 深度 0.90 + 頭的 z, 高度 [0.85, 1.4, 1.9] + clamp((身高 - 1.8) / 2, -0.2, 0.6), 之前沿拋物線從 [0.25, 0.85, 1.45] 跳上來
+    ///  (從第幾層跳看同一時間同一軌下面有幾個物件, 單獨一顆都從最底層跳, 見 SetJumpLayers).
+    ///  2026-12-24 用 22 份伺服器重算過的 bot 回放反推方塊位置核對: x / z 誤差 0, y 誤差 1 mm; 前揮 / 後揮 / 切面距離照遊戲的 SaberSwingRatingCounter 算 (EvalCut).
     /// </summary>
     public static class GameRules
     {
@@ -95,14 +97,51 @@ namespace BotPlay
             return v;
         }
 
-        /// <summary>方塊 / 炸彈在歌曲時間 t 的位置 (njs: 方塊速度, hj: 半跳時間 = 反應時間)</summary>
-        public static Vector3 ObjectPos(NoteData n, float t, float njs, float hj)
+        // ================= 從第幾層跳上來 =================
+        static readonly Dictionary<NoteData, int> JumpFrom = new Dictionary<NoteData, int>(new BotPlayMath.RefEq());
+
+        /// <summary>
+        /// 遊戲的 BeatmapObjectsInTimeRowProcessor: 同一時間 (1 ms 內) 同一軌的方塊和炸彈由下往上排, 第幾個就從第幾層跳上來 ——
+        /// 單獨一顆不管最後在哪一層都從最底層跳. 原本當成從自己那一層跳, 上排方塊提早切的時候高度差 1~3 cm
+        /// </summary>
+        public static void SetJumpLayers(List<NoteData> notes, List<NoteData> bombs)
+        {
+            JumpFrom.Clear();
+            var all = new List<NoteData>();
+            foreach (var l in new[] { notes, bombs })
+                if (l != null) foreach (var n in l) if (n.gameplayType != NoteData.GameplayType.BurstSliderElement) all.Add(n);
+            all.Sort((a, b) => a.time.CompareTo(b.time));
+            for (int i = 0; i < all.Count;)
+            {
+                int j = i;
+                while (j + 1 < all.Count && all[j + 1].time <= all[i].time + 0.001f) j++;
+                for (int a = i; a <= j; a++)
+                {
+                    int below = 0;
+                    if (j > i)
+                    {
+                        Vector2 ga = BotPlayMath.NoteGrid(all[a]);
+                        for (int b = i; b <= j; b++)
+                        {
+                            if (b == a) continue;
+                            Vector2 gb = BotPlayMath.NoteGrid(all[b]);
+                            if (Mathf.Abs(gb.x - ga.x) < 0.01f && (gb.y < ga.y - 0.01f || (Mathf.Abs(gb.y - ga.y) <= 0.01f && b < a))) below++;
+                        }
+                    }
+                    JumpFrom[all[a]] = Mathf.Min(below, 2);
+                }
+                i = j + 1;
+            }
+        }
+
+        /// <summary>方塊 / 炸彈在歌曲時間 t 的位置 (njs: 方塊速度, hj: 半跳時間 = 反應時間, headZ: 那一幀頭的 z —— 遊戲裡方塊跟著頭前後移)</summary>
+        public static Vector3 ObjectPos(NoteData n, float t, float njs, float hj, float headZ = 0f)
         {
             Vector2 g = BotPlayMath.NoteGrid(n);
             float dt = n.time - t;
-            float yh = LayerLerp(High, g.y) + JumpOffsetY, y0 = LayerLerp(Start, g.y);
+            float yh = LayerLerp(High, g.y) + JumpOffsetY, y0 = JumpFrom.TryGetValue(n, out int jl) ? Start[jl] : LayerLerp(Start, g.y);
             float grav = hj > 0.01f ? 2f * (yh - y0) / (hj * hj) : 0f;
-            return new Vector3((g.x - 1.5f) * 0.6f, yh - 0.5f * grav * dt * dt, NoteZ + njs * dt);
+            return new Vector3((g.x - 1.5f) * 0.6f, yh - 0.5f * grav * dt * dt, NoteZ + headZ + njs * dt);
         }
 
         /// <summary>點 c 到這一幀劍掃過的長方形 (遊戲的 ThreePointsToBox) 的距離</summary>
@@ -172,7 +211,7 @@ namespace BotPlay
                         for (int k = k0; k <= k1; k++)
                         {
                             float t = m.t0 + k * m.dt;
-                            Vector3 c = ObjectPos(b, t, njs, hj);
+                            Vector3 c = ObjectPos(b, t, njs, hj, m.headPos[k].z);
                             Vector3 bot = pos[k], top = bot + rot[k] * Vector3.forward * BladeLen;
                             Vector3 pm = (pos[k - 1] + (pos[k - 1] + rot[k - 1] * Vector3.forward * BladeLen)) * 0.5f;
                             float d = SweepDist(c, top, bot, pm);
@@ -212,7 +251,7 @@ namespace BotPlay
                     {
                         Vector3 bot = pos[k], top = bot + rot[k] * Vector3.forward * BladeLen;
                         Vector3 pm = (pos[k - 1] + (pos[k - 1] + rot[k - 1] * Vector3.forward * BladeLen)) * 0.5f;
-                        float d = SweepDist(ObjectPos(tgt.n, m.t0 + k * m.dt, njs, hj), top, bot, pm);
+                        float d = SweepDist(ObjectPos(tgt.n, m.t0 + k * m.dt, njs, hj, m.headPos[k].z), top, bot, pm);
                         if (d < worst) { worst = d; wk = k; }
                     }
                     Plugin.Log?.Debug($"[GameRules] 躲別隻手的方塊 t={tgt.n.time:F2} 手 {tgt.hand}: 最近 {worst * 100f:F0} cm @ {(m.t0 + wk * m.dt - tgt.n.time) * 1000f:F0} ms");
@@ -221,7 +260,7 @@ namespace BotPlay
         }
 
         /// <summary>照遊戲判定算會撞到幾顆炸彈 (clear 以內算撞到); minDist = 全部炸彈裡最近的距離</summary>
-        public static int CountBombHits(MotionFrames m, List<NoteData> bombs, float njs, float hj, float clear, out float minDist)
+        public static int CountBombHits(MotionFrames m, List<NoteData> bombs, float njs, float hj, float clear, out float minDist, List<NoteData> which = null)
         {
             minDist = 9f; int hits = 0;
             if (bombs == null) return 0;
@@ -240,10 +279,10 @@ namespace BotPlay
                         float t = m.t0 + k * m.dt;
                         Vector3 bot = pos[k], top = bot + rot[k] * Vector3.forward * BladeLen;
                         Vector3 pm = (pos[k - 1] + (pos[k - 1] + rot[k - 1] * Vector3.forward * BladeLen)) * 0.5f;
-                        best = Mathf.Min(best, SweepDist(ObjectPos(b, t, njs, hj), top, bot, pm));
+                        best = Mathf.Min(best, SweepDist(ObjectPos(b, t, njs, hj, m.headPos[k].z), top, bot, pm));
                     }
                 }
-                if (best < clear) hits++;
+                if (best < clear) { hits++; which?.Add(b); }
                 minDist = Mathf.Min(minDist, best);
             }
             return hits;
@@ -252,57 +291,170 @@ namespace BotPlay
         // ================= 方塊: 照遊戲判定模擬每顆有沒有好好被切到 =================
         public static bool NoteCheck = true;
         public enum CutResult { Good, Bad, Miss }
-        public struct NoteSim { public NoteData note; public CutResult res; public int hand; public float time; public string why; }
+        public struct NoteSim
+        {
+            public NoteData note; public CutResult res; public int hand; public float time; public string why;
+            public int frame;              // 被切到的那一幀
+            public Vector3 pos, forward;   // 那一幀方塊的中心和朝向
+            public float dirDev;           // 揮動方向偏離箭頭 (度)
+        }
         static readonly float[] RollDeg = { 180f, 0f, -90f, 90f, -135f, 135f, -45f, 45f, 0f };
 
         static Vector3 Top(MotionFrames m, int h, int k) => (h == 0 ? m.leftPos : m.rightPos)[k] + (h == 0 ? m.leftRot : m.rightRot)[k] * Vector3.forward * BladeLen;
         static Vector3 Bot(MotionFrames m, int h, int k) => (h == 0 ? m.leftPos : m.rightPos)[k];
 
-        /// <summary>
-        /// 照遊戲的 NoteCutter 模擬: 每一幀用劍掃過的長方形和方塊的大碰撞盒 (0.8x0.5x1.0, 往後 0.25) / 小碰撞盒 (0.35 立方) 做重疊測試, 左劍先.
-        /// 碰到大盒而且 方向在 ±60° 內 (點塊不看)、劍速 > 2、手對 → 好切; 碰到小盒但不符合 → 切錯. 方塊朝向: 從頭 (高度往方塊拉 0.8) 看過去, 再照箭頭轉.
-        /// </summary>
-        public static List<NoteSim> SimulateNotes(MotionFrames m, List<NoteData> notes, float njs, float hj, bool noArrows)
+        /// <summary>一把劍每一幀的資料, 和遊戲的 SaberMovementData 一樣: 上端 / 下端, 這一幀掃過的面的法線, 劍身轉的角度, 平滑過的劍速</summary>
+        public sealed class Blade
         {
-            var res = new List<NoteSim>();
-            foreach (var n in notes)
+            public readonly Vector3[] bot, top, nrm; public readonly float[] ang, spd;
+            public readonly float t0, dt; public readonly int n;
+            public Blade(Vector3[] pos, Quaternion[] rot, float t0, float dt)
             {
-                var r = new NoteSim { note = n, res = CutResult.Miss, hand = -1 };
-                int k0 = Mathf.Max(1, Mathf.CeilToInt((n.time - 0.35f - m.t0) / m.dt));
-                int k1 = Mathf.Min(m.count - 1, Mathf.FloorToInt((n.time + 0.15f - m.t0) / m.dt));
-                int want = n.colorType == ColorType.ColorA ? 0 : 1;
-                int cd = noArrows ? 8 : Mathf.Clamp((int)n.cutDirection, 0, 8);
-                for (int k = k0; k <= k1 && r.res == CutResult.Miss; k++)
+                n = pos.Length; this.t0 = t0; this.dt = dt;
+                bot = pos; top = new Vector3[n]; nrm = new Vector3[n]; ang = new float[n]; spd = new float[n];
+                for (int k = 0; k < n; k++) top[k] = pos[k] + rot[k] * Vector3.forward * BladeLen;
+                Refresh(1, n - 1);
+                for (int k = 1; k < n; k++)
                 {
-                    float t = m.t0 + k * m.dt;
-                    Vector3 c = ObjectPos(n, t, njs, hj);
-                    Vector3 hp = m.headPos[k]; hp.y += (c.y - hp.y) * 0.8f;
-                    Vector3 f = (c - hp).normalized;
-                    float a = RollDeg[cd] * Mathf.Deg2Rad;
-                    Vector3 up = new Vector3(-Mathf.Sin(a), Mathf.Cos(a), 0f); up -= f * Vector3.Dot(up, f); up.Normalize();
-                    Vector3 rx = Vector3.Cross(up, f);
-                    for (int h = 0; h < 2; h++)
-                    {
-                        Vector3 top = Top(m, h, k), bot = Bot(m, h, k);
-                        Vector3 pm = (Top(m, h, k - 1) + Bot(m, h, k - 1)) * 0.5f;
-                        RectBox(top, bot, pm, out Vector3 rc, out Vector3 ru, out Vector3 rv, out Vector3 rn, out float hu, out float hv);
-                        bool big = Sat(rc, ru, rv, rn, hu, hv, c - 0.25f * f, rx, up, f, 0.4f, 0.25f, 0.5f);
-                        bool small = Sat(rc, ru, rv, rn, hu, hv, c, rx, up, f, 0.175f, 0.175f, 0.175f);
-                        if (!big && !small) continue;
-                        Vector3 cv = top - Top(m, h, k - 1);
-                        float spd = cv.magnitude / m.dt;
-                        float vx = Vector3.Dot(cv, rx), vy = Vector3.Dot(cv, up), vz = Vector3.Dot(cv, f);
-                        bool along = Mathf.Abs(vz) > Mathf.Abs(vx) * 10f && Mathf.Abs(vz) > Mathf.Abs(vy) * 10f;
-                        float ang = Mathf.Atan2(vy, vx) * Mathf.Rad2Deg;
-                        bool dirOk = cd == 8 || (!along && ang > -150f && ang < -30f);
-                        bool ok = dirOk && spd > 2f && h == want;
-                        if (big && ok) { r.res = CutResult.Good; r.hand = h; r.time = t; break; }
-                        if (small) { r.res = CutResult.Bad; r.hand = h; r.time = t; r.why = h != want ? "saber" : !dirOk ? $"dir {ang + 90f:F0}°" : "speed"; break; }
-                    }
+                    float v = Mathf.Min(100f, (top[k] - top[k - 1]).magnitude / dt);
+                    spd[k] = Mathf.Lerp(spd[k - 1], v, dt * (v < spd[k - 1] ? 2f : 24f));
                 }
-                res.Add(r);
             }
-            return res;
+            /// <summary>劍的姿態改過之後重算 [a, b] 這幾幀的法線和角度 (top 要先更新)</summary>
+            public void Refresh(int a, int b)
+            {
+                for (int k = Mathf.Max(1, a); k <= Mathf.Min(n - 1, b); k++)
+                {
+                    Vector3 u = top[k] - bot[k];
+                    nrm[k] = Vector3.Cross(u, Mid(k - 1) - bot[k]).normalized;
+                    ang[k] = Vector3.Angle(top[k - 1] - bot[k - 1], u);
+                }
+            }
+            public Vector3 Mid(int k) => (top[k] + bot[k]) * 0.5f;
+            public float Time(int k) => t0 + k * dt;
+            /// <summary>第 k 幀掃過的面離 c 多遠 (有正負; 絕對值 = 遊戲的 cutDistanceToCenter)</summary>
+            public float PlaneDist(int k, Vector3 c) => Vector3.Dot(c - bot[k], nrm[k]);
+        }
+
+        // 方塊飛行中的朝向 (遊戲的 NoteJump): 先歪一個照時間 / 位置選的角度再轉正, 同時越來越朝向頭 (高度往方塊拉 0.8)
+        static readonly Vector3[] Spin =
+        {
+            new Vector3(-0.9543871f, -0.1183784f, 0.2741019f), new Vector3(0.7680854f, -0.08805521f, 0.6342642f),
+            new Vector3(-0.6780157f, 0.306681f, -0.6680131f), new Vector3(0.1255014f, 0.9398643f, 0.3176546f),
+            new Vector3(0.365105f, -0.3664974f, -0.8557909f), new Vector3(-0.8790653f, -0.06244748f, -0.4725934f),
+            new Vector3(0.01886305f, -0.8065798f, 0.5908241f), new Vector3(-0.1455435f, 0.8901445f, 0.4318099f),
+            new Vector3(0.07651193f, 0.9474725f, -0.3105508f), new Vector3(0.1306983f, -0.2508438f, -0.9591639f),
+        };
+
+        struct NoteSpin
+        {
+            Quaternion mid, end, rot; bool normal; float hj;
+            public NoteSpin(NoteData n, int cd, float hj)
+            {
+                this.hj = hj; normal = n.gameplayType == NoteData.GameplayType.Normal;
+                float roll = RollDeg[cd] + n.cutDirectionAngleOffset;
+                end = Quaternion.Euler(0f, 0f, roll); mid = end;
+                if (normal)
+                {
+                    Vector2 g = BotPlayMath.NoteGrid(n);
+                    float y0 = Start[JumpFrom.TryGetValue(n, out int jl) ? jl : 0];
+                    var r = Spin[Math.Abs(Mathf.RoundToInt(n.time * 10f + (g.x - 1.5f) * 0.6f * 2f + y0 * 2f) % Spin.Length)] * 20f;
+                    mid = Quaternion.Euler(r.x, r.y, (roll < 0f ? roll + 360f : roll) + r.z);
+                }
+                rot = Quaternion.identity;
+            }
+            /// <summary>前進一幀; ago = 離半跳還有多久 (秒), c = 方塊位置, head = 頭的位置</summary>
+            public Quaternion Step(float ago, Vector3 c, Vector3 head)
+            {
+                float u = 0.5f - ago / (2f * hj);
+                if (u >= 0.5f) return rot;
+                var a = u < 0.125f ? Quaternion.Slerp(Quaternion.identity, mid, Mathf.Sin(u * Mathf.PI * 4f)) : Quaternion.Slerp(mid, end, Mathf.Sin((u - 0.125f) * Mathf.PI * 2f));
+                if (!normal) return rot = a;
+                head.y = Mathf.Lerp(head.y, c.y, 0.8f);
+                return rot = Quaternion.Lerp(a, Quaternion.LookRotation((c - head).normalized, rot * Vector3.up), u * 2f);
+            }
+        }
+
+        /// <summary>
+        /// 照遊戲的 NoteCutter 判定: 每一幀用劍掃過的長方形和方塊的大碰撞盒 (0.8x0.5x1.0, 點塊 0.8x0.8x1.0, 往後 0.25) / 小碰撞盒 (0.35 立方) 做重疊測試, 左劍先.
+        /// 碰到大盒而且 方向在 ±60° 內 (點塊不看)、劍速 > 2、手對 → 好切; 碰到小盒但不符合 → 切錯.
+        /// 方塊每一幀的位置和朝向只和頭有關, 建構時先算好, 之後改手的動作可以反覆模擬.
+        /// </summary>
+        public sealed class Judge
+        {
+            struct Pose { public Vector3 c, f, up, rx; }
+            const float ReachZ = 3.1f;     // 方塊中心比這個 (加上頭的 z) 還遠時, 劍不可能碰到
+            readonly MotionFrames m; readonly List<NoteData> notes; readonly bool noArrows;
+            readonly int[] first; readonly Pose[][] poses;
+
+            public Judge(MotionFrames m, List<NoteData> notes, float njs, float hj, bool noArrows)
+            {
+                this.m = m; this.notes = notes; this.noArrows = noArrows;
+                first = new int[notes.Count]; poses = new Pose[notes.Count][];
+                float ahead = Mathf.Min(hj, (ReachZ - NoteZ) / Mathf.Max(1f, njs));
+                for (int i = 0; i < notes.Count; i++)
+                {
+                    var n = notes[i];
+                    int k0 = Mathf.Max(1, Mathf.CeilToInt((n.time - ahead - m.t0) / m.dt));
+                    int k1 = Mathf.Min(m.count - 1, Mathf.FloorToInt((n.time + 0.15f - m.t0) / m.dt));
+                    var ps = new Pose[Mathf.Max(0, k1 - k0 + 1)];
+                    var spin = new NoteSpin(n, Dir(n), hj);
+                    for (int k = Mathf.Max(0, Mathf.CeilToInt((n.time - hj - m.t0) / m.dt)); k <= k1; k++)
+                    {
+                        float t = m.t0 + k * m.dt;
+                        Vector3 c = ObjectPos(n, t, njs, hj, m.headPos[k].z);
+                        Quaternion q = spin.Step(n.time - t, c, m.headPos[k]);
+                        if (k >= k0) ps[k - k0] = new Pose { c = c, f = q * Vector3.forward, up = q * Vector3.up, rx = q * Vector3.right };
+                    }
+                    first[i] = k0; poses[i] = ps;
+                }
+            }
+
+            int Dir(NoteData n) => noArrows ? 8 : Mathf.Clamp((int)n.cutDirection, 0, 8);
+
+            public List<NoteSim> Simulate() => Simulate(new Blade(m.leftPos, m.leftRot, m.t0, m.dt), new Blade(m.rightPos, m.rightRot, m.t0, m.dt));
+
+            public List<NoteSim> Simulate(Blade left, Blade right)
+            {
+                var res = new List<NoteSim>(notes.Count);
+                for (int i = 0; i < notes.Count; i++)
+                {
+                    var n = notes[i]; var ps = poses[i];
+                    var r = new NoteSim { note = n, res = CutResult.Miss, hand = -1, frame = -1 };
+                    int want = n.colorType == ColorType.ColorA ? 0 : 1;
+                    bool dot = Dir(n) == 8;
+                    for (int j = 0; j < ps.Length && r.frame < 0; j++)
+                    {
+                        int k = first[i] + j; var p = ps[j];
+                        for (int h = 0; h < 2; h++)
+                        {
+                            var b = h == 0 ? left : right;
+                            // 離太遠, 不可能碰到: 半根劍 0.5 + 碰撞盒最遠的角 1.01 + 這一幀掃過的寬度
+                            Vector3 mid = b.Mid(k), pm = b.Mid(k - 1);
+                            float far = 1.51f + (mid - pm).magnitude;
+                            if ((mid - p.c).sqrMagnitude > far * far) continue;
+                            RectBox(b.top[k], b.bot[k], pm, out Vector3 rc, out Vector3 ru, out Vector3 rv, out Vector3 rn, out float hu, out float hv);
+                            bool big = Overlap(rc, ru, rv, rn, hu, hv, p.c - 0.25f * p.f, p.rx, p.up, p.f, 0.4f, dot ? 0.4f : 0.25f, 0.5f);
+                            bool small = Overlap(rc, ru, rv, rn, hu, hv, p.c, p.rx, p.up, p.f, 0.175f, 0.175f, 0.175f);
+                            if (!big && !small) continue;
+                            Vector3 cv = b.top[k] - b.top[k - 1];
+                            float vx = Vector3.Dot(cv, p.rx), vy = Vector3.Dot(cv, p.up), vz = Vector3.Dot(cv, p.f);
+                            bool along = Mathf.Abs(vz) > Mathf.Abs(vx) * 10f && Mathf.Abs(vz) > Mathf.Abs(vy) * 10f;
+                            float dev = along ? 90f : Mathf.Atan2(vy, vx) * Mathf.Rad2Deg + 90f;
+                            if (dev > 180f) dev -= 360f;
+                            bool dirOk = dot || (!along && dev > -60f && dev < 60f);
+                            bool ok = dirOk && b.spd[k] > 2f && h == want;
+                            if (!small && !ok) continue;
+                            r.hand = h; r.time = m.t0 + k * m.dt; r.frame = k; r.pos = p.c; r.forward = p.f; r.dirDev = dev;
+                            r.res = ok ? CutResult.Good : CutResult.Bad;
+                            if (!ok) r.why = h != want ? "saber" : !dirOk ? $"dir {dev:F0}°" : "speed";
+                            break;
+                        }
+                    }
+                    res.Add(r);
+                }
+                return res;
+            }
         }
 
         static void RectBox(Vector3 top, Vector3 bot, Vector3 pm, out Vector3 c, out Vector3 u, out Vector3 v, out Vector3 n, out float hu, out float hv)
@@ -319,22 +471,90 @@ namespace BotPlay
             c = (top + bot) * 0.5f - v * hv;
         }
 
-        // 分離軸測試: 長方形 (厚度 0) vs 方塊的碰撞盒
-        static bool Sat(Vector3 ca, Vector3 a0, Vector3 a1, Vector3 a2, float h0, float h1, Vector3 cb, Vector3 b0, Vector3 b1, Vector3 b2, float e0, float e1, float e2)
+        // 分離軸測試: 長方形 (軸 a0 a1, 半長 h0 h1, 法線 a2, 沒有厚度) vs 方塊的碰撞盒 (軸 b0 b1 b2, 半長 e0 e1 e2)
+        static bool Overlap(Vector3 ca, Vector3 a0, Vector3 a1, Vector3 a2, float h0, float h1, Vector3 cb, Vector3 b0, Vector3 b1, Vector3 b2, float e0, float e1, float e2)
         {
+            const float E = 1e-6f;
             Vector3 d = cb - ca;
-            Vector3[] A = { a0, a1, a2 }, B = { b0, b1, b2 };
-            float[] ha = { h0, h1, 0f }, hb = { e0, e1, e2 };
-            bool Sep(Vector3 ax)
-            {
-                float l = ax.magnitude; if (l < 1e-6f) return false; ax /= l;
-                float ra = 0f, rb = 0f;
-                for (int i = 0; i < 3; i++) { ra += ha[i] * Mathf.Abs(Vector3.Dot(A[i], ax)); rb += hb[i] * Mathf.Abs(Vector3.Dot(B[i], ax)); }
-                return Mathf.Abs(Vector3.Dot(d, ax)) > ra + rb;
-            }
-            for (int i = 0; i < 3; i++) { if (Sep(A[i]) || Sep(B[i])) return false; }
-            for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) if (Sep(Vector3.Cross(A[i], B[j]))) return false;
+            float t0 = Vector3.Dot(d, a0), t1 = Vector3.Dot(d, a1), t2 = Vector3.Dot(d, a2);
+            float r00 = Vector3.Dot(a0, b0), r01 = Vector3.Dot(a0, b1), r02 = Vector3.Dot(a0, b2);
+            float r10 = Vector3.Dot(a1, b0), r11 = Vector3.Dot(a1, b1), r12 = Vector3.Dot(a1, b2);
+            float r20 = Vector3.Dot(a2, b0), r21 = Vector3.Dot(a2, b1), r22 = Vector3.Dot(a2, b2);
+            float s00 = Math.Abs(r00) + E, s01 = Math.Abs(r01) + E, s02 = Math.Abs(r02) + E;
+            float s10 = Math.Abs(r10) + E, s11 = Math.Abs(r11) + E, s12 = Math.Abs(r12) + E;
+            float s20 = Math.Abs(r20) + E, s21 = Math.Abs(r21) + E, s22 = Math.Abs(r22) + E;
+            if (Math.Abs(t0) > h0 + e0 * s00 + e1 * s01 + e2 * s02) return false;
+            if (Math.Abs(t1) > h1 + e0 * s10 + e1 * s11 + e2 * s12) return false;
+            if (Math.Abs(t2) > e0 * s20 + e1 * s21 + e2 * s22) return false;
+            if (Math.Abs(t0 * r00 + t1 * r10 + t2 * r20) > e0 + h0 * s00 + h1 * s10) return false;
+            if (Math.Abs(t0 * r01 + t1 * r11 + t2 * r21) > e1 + h0 * s01 + h1 * s11) return false;
+            if (Math.Abs(t0 * r02 + t1 * r12 + t2 * r22) > e2 + h0 * s02 + h1 * s12) return false;
+            if (Math.Abs(t2 * r10 - t1 * r20) > h1 * s20 + e1 * s02 + e2 * s01) return false;
+            if (Math.Abs(t2 * r11 - t1 * r21) > h1 * s21 + e0 * s02 + e2 * s00) return false;
+            if (Math.Abs(t2 * r12 - t1 * r22) > h1 * s22 + e0 * s01 + e1 * s00) return false;
+            if (Math.Abs(t0 * r20 - t2 * r00) > h0 * s20 + e1 * s12 + e2 * s11) return false;
+            if (Math.Abs(t0 * r21 - t2 * r01) > h0 * s21 + e0 * s12 + e2 * s10) return false;
+            if (Math.Abs(t0 * r22 - t2 * r02) > h0 * s22 + e0 * s11 + e1 * s10) return false;
+            if (Math.Abs(t1 * r00 - t0 * r10) > h0 * s10 + h1 * s00 + e1 * s22 + e2 * s21) return false;
+            if (Math.Abs(t1 * r01 - t0 * r11) > h0 * s11 + h1 * s01 + e0 * s22 + e2 * s20) return false;
+            if (Math.Abs(t1 * r02 - t0 * r12) > h0 * s12 + h1 * s02 + e0 * s21 + e1 * s20) return false;
             return true;
+        }
+
+        // ================= 一刀的分數: 照遊戲的 SaberSwingRatingCounter =================
+        public struct CutEval
+        {
+            public float dist;            // 切面離方塊中心 (米, 有正負)
+            public float before, after;   // 前揮 / 後揮 (1 = 滿; 沒有截到 1, 可以看多了多少)
+            public int planeFrame;        // 劍尖穿過方塊那一面的幀 (-1 = 沒有穿過)
+        }
+
+        static float NormalRating(float nd) => 1f - Mathf.Clamp01((nd - 75f) / 15f);
+
+        // 前揮: 從第 j 幀往前 0.4 秒, 每一幀轉的角度照 "那一幀的面和第 j 幀的面差幾度" 打折 (75° 開始, 90° 就停), 100° 滿
+        static float BeforeRating(Blade b, int j, float first)
+        {
+            float sum = first / 100f, te = b.Time(j), t = te; int i = j;
+            while (te - t < 0.4f && i > 1)
+            {
+                i--;
+                float nd = Vector3.Angle(b.nrm[i], b.nrm[j]);
+                if (nd > 90f) break;
+                sum += b.ang[i] * NormalRating(nd) / 100f;
+                t = b.Time(i);
+            }
+            return sum;
+        }
+
+        /// <summary>
+        /// 第 k 幀切到方塊 (中心 c, 朝向 noteForward) 的分數資料. 遊戲的規則: 劍尖穿過方塊 (垂直刀路的那一面) 之前算前揮, 之後算後揮;
+        /// 後揮看的是和切到那一幀的面差幾度, 60° 滿, 最多算到穿過後 0.4 秒
+        /// </summary>
+        public static CutEval EvalCut(Blade b, int k, Vector3 c, Vector3 noteForward)
+        {
+            var e = new CutEval { dist = b.PlaneDist(k, c), before = BeforeRating(b, k, b.ang[k]), planeFrame = -1 };
+            Vector3 nc = b.nrm[k], pn = Vector3.Cross(nc, noteForward);
+            float tc = b.Time(k);
+            for (int j = k; j < b.n; j++)
+            {
+                if (b.Time(j) - tc > 0.4f) break;
+                if (e.planeFrame < 0)
+                {
+                    float s0 = Vector3.Dot(b.top[j - 1] - c, pn), s1 = Vector3.Dot(b.top[j] - c, pn);
+                    if (s0 > 0f != s1 > 0f)
+                    {
+                        Vector3 cut = Vector3.LerpUnclamped(b.top[j - 1], b.top[j], s0 / (s0 - s1)) - (b.bot[j - 1] + b.bot[j]) * 0.5f;
+                        e.before = BeforeRating(b, j, Vector3.Angle(cut, b.top[j - 1] - b.bot[j - 1]));
+                        e.after = Vector3.Angle(cut, b.top[j] - b.bot[j]) / 60f;
+                        e.planeFrame = j; tc = b.Time(j);
+                        continue;
+                    }
+                }
+                float nd = Vector3.Angle(b.nrm[j], nc);
+                if (nd > 90f) break;
+                e.after += b.ang[j] * NormalRating(nd) / 60f;
+            }
+            return e;
         }
 
         /// <summary>debug: 這隻手在 [note.time + a, note.time + b] 之間掃過的區域離方塊中心最近多少、在哪個時間 (ms)</summary>
@@ -344,7 +564,7 @@ namespace BotPlay
             float best = 9f; int bk = k0;
             for (int k = k0; k <= k1; k++)
             {
-                float d = SweepDist(ObjectPos(n, m.t0 + k * m.dt, njs, hj), Top(m, h, k), Bot(m, h, k), (Top(m, h, k - 1) + Bot(m, h, k - 1)) * 0.5f);
+                float d = SweepDist(ObjectPos(n, m.t0 + k * m.dt, njs, hj, m.headPos[k].z), Top(m, h, k), Bot(m, h, k), (Top(m, h, k - 1) + Bot(m, h, k - 1)) * 0.5f);
                 if (d < best) { best = d; bk = k; }
             }
             return (best, (m.t0 + bk * m.dt - n.time) * 1000f);

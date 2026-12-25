@@ -35,6 +35,7 @@ namespace BotPlay.Core
             L.Add($"範圍 {range} · 同譜最多 {t.perMapCap} 份 · 上限 {t.maxReplays} 份" + (t.minStars > 0 ? $" · 最低 {F(t.minStars)}★" : "")
                   + (t.rankedOnly ? " · 只用 ranked" : "") + (t.preferAcc ? " · acc 優先" : ""));
             if (!string.IsNullOrEmpty(t.selection)) L.Add(t.selection.Replace(" → 去重複後", "\n      → 去重複後"));
+            if (!string.IsNullOrEmpty(meta.notes)) L.Add(meta.notes);
             L.Add($"採用 {meta.replayCount} 份 ({t.dataFrom} ~ {t.dataTo}) · {t.uniqueMaps} 張譜 · {meta.swingCount} 次揮刀 · 轉向≤90° {F(t.techShare * 100, "0")}%");
             L.Add($"NPS 中位 {F(t.npsMedian)} · P90 {F(t.npsP90)}" + (m.body != null
                 ? $" · 身高設定 {F(m.body.height, "0.00")} m ({F(m.body.heightMin, "0.00")}–{F(m.body.heightMax, "0.00")}) · 實際頭高 {F(m.body.headHeight, "0.00")} m"
@@ -79,11 +80,22 @@ namespace BotPlay.Core
             var af = st?.arrows;
             float AfMid(int ti, int gi) => af?.dev != null && ti * 4 + gi < af.dev.Length && af.dev[ti * 4 + gi] != null && af.q != null ? new CutStyle { q = af.q }.Sample(af.dev[ti * 4 + gi], 0.5f) : float.NaN;
             L.Add("箭頭轉向: " + (af == null ? "沒有 (訓練器 v7 以前), 照箭頭揮" :
-                $"{af.count} 刀 · 轉 90° 時往少轉的方向歪 中位 {F(AfMid(1, 0), "0")}° (間隔 <0.2 s) ~ {F(AfMid(1, 3), "0")}° (0.45~0.8 s)"));
+                $"{af.count} 刀 · 轉 90° 時往少轉的方向歪 中位 {Deg(AfMid(1, 0))} (間隔 <0.2 s) ~ {Deg(AfMid(1, 3))} (0.45~0.8 s)"));
+            string Lean(int k) => af?.back?[k] == null ? "?" : Deg((af.back[k][1] + af.back[k][2]) / 2f, true);
+            L.Add("折返弧度: " + (af?.back == null || af.back.Length < 16 ? "沒有 (訓練器 v7 以前), 來回揮照箭頭正方向" :
+                $"來回揮時方向偏 (逆時針為正) 左手 ↑ {Lean(0)} ↓ {Lean(1)} · 右手 ↑ {Lean(8)} ↓ {Lean(9)}"));
             var jt = st?.jitter;
-            L.Add("手部抖動: " + (jt?.posSpeed == null || jt.rotSpeed == null || jt.posSpeed.Length < 2 || jt.rotRms == null || jt.rotRms.Length < 6 ? "沒有 (訓練器 v6 以前), 不加" :
-                $"{jt.replays} 份 · 1 m/s 時抖 {F((JitterStyle.Lookup(jt.posSpeed[0], jt.posRms[0], 1f) + JitterStyle.Lookup(jt.posSpeed[1], jt.posRms[1], 1f)) / 2, "0.00")} mm · 1000°/s 時轉 {F((JitterStyle.Lookup(jt.rotSpeed[0], jt.rotRms[0], 1000f) + JitterStyle.Lookup(jt.rotSpeed[1], jt.rotRms[3], 1000f)) / 2, "0.00")}°"));
+            L.Add("手部抖動: " + (jt?.posSpeed == null || jt.rotSpeed == null || jt.posSpeed.Length < 2 || jt.rotRms == null || jt.rotRms.Length < 6 ? "沒有" :
+                $"(生成時預設不加) {jt.replays} 份 · 1 m/s 時抖 {F((JitterStyle.Lookup(jt.posSpeed[0], jt.posRms[0], 1f) + JitterStyle.Lookup(jt.posSpeed[1], jt.posRms[1], 1f)) / 2, "0.00")} mm · 1000°/s 時轉 {F((JitterStyle.Lookup(jt.rotSpeed[0], jt.rotRms[0], 1000f) + JitterStyle.Lookup(jt.rotSpeed[1], jt.rotRms[3], 1000f)) / 2, "0.00")}°"));
             return L;
+        }
+
+        // 整數度數; 沒有資料的組顯示 "?". plus: 正的前面加 +
+        static string Deg(float v, bool plus = false)
+        {
+            if (float.IsNaN(v)) return "?";
+            int r = (int)System.Math.Round(v);
+            return (plus && r > 0 ? "+" : "") + r.ToString(CultureInfo.InvariantCulture) + "°";
         }
 
         static string Pct(float[] a, int i) => a != null && i < a.Length && a[i] >= 0f ? F(a[i] * 100, "0") + "%" : "?";

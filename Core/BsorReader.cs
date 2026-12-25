@@ -38,6 +38,7 @@ namespace BotPlay.Core
         public float cutX, cutY, cutZ;        // 切點 (世界座標)
         public float normX, normY, normZ;     // 切面法線
         public float cutDist;                 // 方塊中心到切面的距離 (米)
+        public float before, after;           // 前揮 / 後揮 (1 = 滿)
         public int Color => (id / 10) % 10;
         public int CutDirection => id % 10;
     }
@@ -86,7 +87,7 @@ namespace BotPlay.Core
                         note.cutX = r.ReadSingle(); note.cutY = r.ReadSingle(); note.cutZ = r.ReadSingle();
                         note.normX = r.ReadSingle(); note.normY = r.ReadSingle(); note.normZ = r.ReadSingle();
                         note.cutDist = r.ReadSingle();
-                        r.ReadBytes(4 * 3);        // cutAngle, beforeCutRating, afterCutRating
+                        r.ReadSingle(); note.before = r.ReadSingle(); note.after = r.ReadSingle();   // cutAngle, beforeCutRating, afterCutRating
                     }
                     rep.notes.Add(note);
                 }
