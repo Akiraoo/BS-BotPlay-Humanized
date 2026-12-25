@@ -49,7 +49,7 @@
 1. 先裝好前置模組：**BSIPA**、**BeatLeader 0.10.666+**、**BeatSaberMarkupLanguage (BSML)**
 2. 把 `BotPlay.dll` 放進 `Beat Saber/Plugins/`（從 [Releases](../../releases) 下載，或自己從原始碼建置）。舊版的 `auto_replay.dll` 要刪掉
 3. 放一個模型到 `Beat Saber/UserData/BotPlay/Models/`：
-   - 直接用作者的範例模型：[`sample-model/Akiraoo-v6.apmodel`](sample-model/Akiraoo-v6.apmodel)（舊版在 [`sample-model/older/`](sample-model/older/)，見[作者模型版本](#作者模型版本)）
+   - 直接用作者的範例模型：[`sample-model/Akiraoo-v7.apmodel`](sample-model/Akiraoo-v7.apmodel)（舊版在 [`sample-model/older/`](sample-model/older/)，見[作者模型版本](#作者模型版本)）
    - 或是進遊戲後用自己的回放訓練（見下方）
 4. 啟動遊戲
 
@@ -109,7 +109,8 @@
 
 | 檔案 | 原始名稱 | 建立 | 訓練器 | 回放 | 備註 |
 |---|---|---|---|---|---|
-| `Akiraoo-v6` | Akiraoo-1207-acc94 | 2026-12-13 | BotPlay-trainer v5 | 48 份 | Quest 3，含頭部晃動、箭頭轉向、手部抖動；1.5.0 起的範例模型，bot 帳號用的就是這個 |
+| `Akiraoo-v7` | Akiraoo-v7 | 2026-12-25 | BotPlay-trainer v8 | 52 份 | Quest 3，重新學過揮刀曲線、折返弧線和收勢，其他沿用 v6，不含手部抖動；目前的範例模型，bot 帳號用的就是這個。1.5.0 也能載入，但折返弧線要更新的模組才會用到 |
+| `older/Akiraoo-v6` | Akiraoo-1207-acc94 | 2026-12-13 | BotPlay-trainer v5 | 48 份 | Quest 3，含頭部晃動、箭頭轉向、手部抖動；1.5.0 |
 | `older/Akiraoo-v5` | Akiraoo-ranked30-acc-v5 | 2026-11-20 | BotPlay-trainer v5 | 120 份 ranked | Quest 2；1.4.0 |
 | `older/Akiraoo-v4` | Akiraoo-ranked30-acc-v4 | 2026-11-18 | BotPlay-trainer v4 | 107 份 ranked | Quest 2；1.3.0 |
 | `older/Akiraoo-v3` | Akiraoo-ranked30-acc-v3 | 2026-11-17 | AutoPlay-trainer/1 | 107 份 ranked | Quest 2；1.2.0，沒有個人習慣資料 |

@@ -49,7 +49,7 @@ The generator now runs a BeatLeader bot account: every replay there is generated
 1. Install the dependencies: **BSIPA**, **BeatLeader 0.10.666+**, **BeatSaberMarkupLanguage (BSML)**
 2. Put `BotPlay.dll` into `Beat Saber/Plugins/` (from [Releases](../../releases), or build it yourself). Delete the old `auto_replay.dll` if present
 3. Put a model into `Beat Saber/UserData/BotPlay/Models/`:
-   - the author's sample model: [`sample-model/Akiraoo-v6.apmodel`](sample-model/Akiraoo-v6.apmodel) (older ones are in [`sample-model/older/`](sample-model/older/), see [Author model versions](#author-model-versions))
+   - the author's sample model: [`sample-model/Akiraoo-v7.apmodel`](sample-model/Akiraoo-v7.apmodel) (older ones are in [`sample-model/older/`](sample-model/older/), see [Author model versions](#author-model-versions))
    - or train one from your own replays in-game (see below)
 4. Start the game
 
@@ -109,7 +109,8 @@ All are signed by the author (Official ✓). The file name is the name shown in-
 
 | File | Original name | Created | Trainer | Replays | Notes |
 |---|---|---|---|---|---|
-| `Akiraoo-v6` | Akiraoo-1207-acc94 | 2026-12-13 | BotPlay-trainer v5 | 48 | Quest 3, with head sway, arrow turning and hand jitter; sample model since 1.5.0 and the one the bot account uses |
+| `Akiraoo-v7` | Akiraoo-v7 | 2026-12-25 | BotPlay-trainer v8 | 52 | Quest 3, with relearned swing curves, turn-around loops and follow-through; everything else comes from v6, without hand jitter. Current sample model and the one the bot account uses. 1.5.0 can load it, but only newer versions of the mod use the loops |
+| `older/Akiraoo-v6` | Akiraoo-1207-acc94 | 2026-12-13 | BotPlay-trainer v5 | 48 | Quest 3, with head sway, arrow turning and hand jitter; 1.5.0 |
 | `older/Akiraoo-v5` | Akiraoo-ranked30-acc-v5 | 2026-11-20 | BotPlay-trainer v5 | 120 ranked | Quest 2; 1.4.0 |
 | `older/Akiraoo-v4` | Akiraoo-ranked30-acc-v4 | 2026-11-18 | BotPlay-trainer v4 | 107 ranked | Quest 2; 1.3.0 |
 | `older/Akiraoo-v3` | Akiraoo-ranked30-acc-v3 | 2026-11-17 | AutoPlay-trainer/1 | 107 ranked | Quest 2; 1.2.0, no personal habit data |
