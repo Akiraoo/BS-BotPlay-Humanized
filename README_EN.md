@@ -109,7 +109,7 @@ All are signed by the author (Official ✓). The file name is the name shown in-
 
 | File | Original name | Created | Trainer | Replays | Notes |
 |---|---|---|---|---|---|
-| `Akiraoo-v7` | Akiraoo-v7 | 2026-12-25 | BotPlay-trainer v8 | 52 | Quest 3, with relearned swing curves, turn-around loops and follow-through; everything else comes from v6, without hand jitter. Current sample model and the one the bot account uses. 1.5.0 can load it, but only newer versions of the mod use the loops |
+| `Akiraoo-v7` | Akiraoo-v7 | 2026-12-25 | BotPlay-trainer v8 | 52 | Quest 3, with relearned swing curves, turn-around loops and follow-through; everything else comes from v6, without hand jitter. Sample model since 1.6.0 and the one the bot account uses. 1.5.0 can load it, but the loops need 1.6.0 |
 | `older/Akiraoo-v6` | Akiraoo-1207-acc94 | 2026-12-13 | BotPlay-trainer v5 | 48 | Quest 3, with head sway, arrow turning and hand jitter; 1.5.0 |
 | `older/Akiraoo-v5` | Akiraoo-ranked30-acc-v5 | 2026-11-20 | BotPlay-trainer v5 | 120 ranked | Quest 2; 1.4.0 |
 | `older/Akiraoo-v4` | Akiraoo-ranked30-acc-v4 | 2026-11-18 | BotPlay-trainer v4 | 107 ranked | Quest 2; 1.3.0 |
